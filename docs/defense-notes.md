@@ -693,3 +693,202 @@ four times the band, so the command exits non-zero, which is correct: that diffe
 difference and it is almost certainly (3). The honest conclusion is that `data_version` alone does
 not identify the training set, and the fix for Lab 4 is to put the warehouse's own state — the month
 range and row count the run read — on the run as a tag beside the DVC hash.
+
+---
+
+# Defense notes — Lab 3 (Appendix 2)
+
+Answers to the Lab 3 questions. The starred ones need the repository open; the numbers are the ones
+in MLflow and in design 7.2 (`make llm-report` writes both), not estimates.
+
+### 1. What happens, step by step, when an LLM generates one token? Why does latency grow with the prompt length and with the output length differently?
+
+The prompt is tokenised; in **prefill** every prompt token passes through every layer in one
+parallel pass, writing its keys and values into the KV cache; the last position's hidden state goes
+through the output projection to logits over the vocabulary; the sampler (here greedy, temperature
+0, constrained by the JSON-schema grammar so only tokens that keep the answer valid are allowed)
+picks one token. Then **decode**: that one token goes through every layer again, attending to the
+whole KV cache, and produces the next. Prefill is one big matrix multiply — compute-bound and
+parallel, so a longer prompt costs roughly linearly but cheaply per token. Decode is one token at a
+time and memory-bandwidth-bound (all weights are read per token), so every output token costs a full
+sequential step. On our runs: zero-shot is 250 tokens in and 45 out at 431 ms p50; the RAG
+prompt is 1,410 in and 92 out at 1,040 ms. The prompt is 5.6× longer, the answer 2× longer, and the
+call 2.4× slower — about what the doubled output alone predicts. The extra 1,160 prompt tokens are
+prefilled in one parallel pass and barely show; each extra output token is a full sequential step.
+
+### 2. What does 4-bit quantization change about a model: its memory, its speed, its quality? Which quantization did you run, and what did it cost you in your evaluation? `*`
+
+Weights stored in 4 bits instead of 16: about a quarter of the memory, and since decode is
+memory-bandwidth-bound, faster decode; quality drops a little because each weight is rounded to one
+of 16 levels per group. We run **AWQ 4-bit** (`Qwen/Qwen2.5-3B-Instruct-AWQ`, activation-aware: the
+~1% of weight channels that matter most for activations are protected by scaling before rounding),
+served by vLLM's Marlin kernels. Memory: **1.95 GiB** of weights against ~6 GiB at bf16 — the bf16
+model would leave no KV cache on an 8 GB card. What it cost in the evaluation is **not measured**:
+we did not run the bf16 model on the same set, because it does not fit the GPU alongside a useful KV
+cache. Published AWQ results put the loss at about a point on general benchmarks; the honest
+statement is that the 7.2 numbers are the 4-bit model's and the bf16 comparison is untested.
+
+### 3. Your self-hosted model answers in 4 s at p50 and 15 s at p95. Name two causes of the tail, and say which your 6.3 budget tolerates. `*`
+
+(1) **Queueing / batching**: several requests share the GPU, so a request that arrives behind a
+long prefill waits; (2) **long outputs** — a few answers decode many more tokens (here a long
+`reason`), and decode time is linear in output tokens; also (3) a **cold prompt** with no prefix-cache
+hit, and (4) a model or CUDA-graph warm-up after a restart. The assist sits in the editor's review
+queue, not on the publish hook (6.3): seconds are tolerable, so a p95 of 15 s from long outputs is
+acceptable for a suggestion an editor reads minutes later, but not if it comes from queueing that
+grows with load — that would compound. Ours measures p50 1,040 ms and p95 1,441 ms,
+sequential, so queueing is excluded by construction; `max_tokens: 256` caps the output tail.
+
+### 4. Explain retrieval-augmented generation in four boxes. Which box does your evaluation set test, and which does it not? `*`
+
+Corpus → index (chunk + embed + store) → retrieve top-k for the question → generate with the
+retrieved text in the prompt. The set tests **retrieve** directly (hit@4, MRR@4 against the guide
+page of the right category) and **generate** end to end (macro-F1, agreement, the judge). It does
+not test **ingestion quality** on its own — whether the guide pages are correct and complete is an
+editorial judgement no metric here checks — and it does not test the corpus's freshness: the
+precedents end in 2016 by design, and a 2022 topic with no precedent is invisible to these metrics
+except through a lower answer score.
+
+### 5. What is a chunk? Why do chunk size and overlap change retrieval quality, and which direction did they move your hit rate? `*`
+
+A chunk is the unit that is embedded and retrieved — here a window of words cut from a guide page,
+prefixed with its category. Small chunks are specific (one rule or one example per vector, so a
+precise match scores high) but lose context and multiply the candidates; large chunks keep context
+but average several ideas into one vector, so none of them matches strongly. Overlap keeps a rule
+that straddles a boundary whole in at least one chunk. Measured (7.2), 64 → 128 → 256 words: hit@4 0.6765 → 0.6275 → 0.7451, MRR@4
+0.5441 → 0.5319 → 0.5572, hit@1 0.4608 → 0.4608 → 0.4412. Not monotone: at 256 a page is two
+chunks, so the top-4 almost always holds half of the right page; at 64 a rule is split across small
+chunks that compete with near-identical wording on the neighbouring page. Smaller chunks win at rank
+1 and lose at rank 4 — and the model reads all four. 256 is in the config from this table.
+
+### 6. Your answer cites a document that the retriever never returned. What happened, and which of your metrics would have shown it? `*`
+
+The model wrote an id from its own head — a hallucinated citation — or copied a label from the
+instructions. We give the model short labels (`g1…`, `p1…`), map them back to chunk ids, and keep any
+label the prompt never showed as written, so `citation_outside_context_rate` counts it on every run
+(3 of 102 on the configured run: q029 and q089 cite `g6` when only `g1`–`g4` were shown — top-k is 4 — and q020 cites keywords instead of labels). The judge would also score such a reason down, because it sees
+exactly the context the assistant saw.
+
+### 7. Hit rate at 5 is 0.9 and MRR is 0.3. What does the retriever do well and what does it do badly? What would you change first?
+
+It finds the relevant document almost always but ranks it low — typically third to fifth. Recall is
+fine, ranking is not. If the generator reads all five, that may not matter; if top-1 is what counts,
+it does. First change: a **re-ranker** (a cross-encoder over the top-k) or a better query
+representation — not a larger k, which raises hit rate further and does nothing for rank.
+
+### 8. A vector index returns the right chunk for every question in your evaluation set, and the answers are still wrong. Where is the bug, and which prompt file do you open? `*`
+
+In generation: the prompt, the model, or the output parsing. Open
+[`prompts/classify_rag.md`](../prompts/classify_rag.md) — it is the only place where retrieved text
+becomes an instruction. Then check the run's `predictions.jsonl` artifact for whether the reason
+quotes the right rule and picks the wrong label anyway (a model-capacity problem) or ignores the
+guide (a prompt problem). This is not hypothetical: before the first tracked run a contract test
+found that the system part of the prompt was sent with a literal `$categories` in it — retrieval was
+fine and the model had never been shown the category list.
+
+### 9. Why is the prompt a versioned file rather than a string in code? What breaks in your tracking server if it is not? `*`
+
+A prompt is a model parameter with more influence than temperature. As a file it has a hash, a diff
+and a reviewer; every run records `prompt_sha256`, so two runs with different scores can be told
+apart by what they were asked. As a string in code it changes inside an unrelated commit, the
+`git_commit` tag is the only trace, and two runs with the same model, config and data but different
+prompts look identical in MLflow — the comparison table in 7.2 would compare things that cannot be
+compared, silently.
+
+### 10. What is an LLM-as-judge? Name two ways it can be wrong, and say how you checked it on your own set. `*`
+
+A model that scores another model's output against a rubric, used where exact match cannot judge
+(here: whether the reason is supported by the context). Wrong ways: **leniency** — everything scores
+4–5; **being fooled by fluency** — a well-written but irrelevant reason scores high; also
+self-preference (same model family) and position or length bias. Check on our set, on every run: the
+**control** re-judges each item with a reason taken from a *different* article. The configured run
+scores 3.49 on real reasons and 1.15 on strangers' — a discrimination of
+2.34 points on a 1–5 scale; across the three chunk sizes it stays between 2.23 and 2.34. And correctness never depends on the judge: macro-F1 is exact
+match against the editor.
+
+### 11. Why must the judge prompt be versioned like any other prompt? What happens to your results table if the judge changes silently? `*`
+
+Because the judge *is* the measuring instrument. If its prompt changes, scores before and after are on
+different scales, and the sweep table would show a change in "answer quality" caused by the ruler.
+Every run carries `judge_prompt_sha256`, so a row judged by a different judge is visible as such.
+
+### 12. Your evaluation set was generated by the same model that answers the questions. What bias does that introduce, and how did you reduce it? `*`
+
+Self-preference and easy questions: a model asks what it already knows how to answer, in its own
+phrasing, and then retrieves by its own phrasing — the score is inflated. We avoided it entirely: the
+questions are **real hold-out articles**, the reference answers are **editors' categories**, and the
+relevant documents follow from the category — nothing in the set was written by a model. The bias
+that remains is selection: the articles are the ones the Lab 2 model abstains on, which is the slice
+the assist serves.
+
+### 13. Compare pgvector and a dedicated vector database for your project: operations, scale, consistency with the rest of your stack. Which did you choose and why? `*`
+
+pgvector, inside the warehouse PostgreSQL — design 7.1 A8. One server, one backup, one set of
+credentials; the precedents' text and labels are already there; the index and its meta row are
+replaced in one transaction. At 2,601 rows an exact scan takes milliseconds. Qdrant wins past ~1M
+vectors or with filtered ANN at low latency; the switch is one function, `newsflow.warehouse.nearest`.
+
+### 14. The corpus changes (a document is added or corrected). What has to run, in what order, and how does a reviewer know the index is current? `*`
+
+Edit the page (or reload the warehouse) → `make index` (rebuilds the whole index, prints the
+document count and the new `index_version` / `corpus_sha256`) → `make llm-eval` or `make llm-sweep`
+to measure the new index → `make llm-report`. A reviewer compares `rag.index_meta` (or the
+`index_version` tag on the latest run) with what `make index` prints on their clone. A change to the
+retrieval *settings* without a rebuild is refused at query time by the `rag_config_version` check; a
+change to the corpus *content* alone is caught by comparing `corpus_sha256` — a check Lab 4's
+readiness probe should make automatic.
+
+### 15. Self-hosted inference or an API: list the costs on each side (money, latency, privacy, memory, reproducibility). Which did you choose, and which cost did you accept? `*`
+
+Self-hosted: money ≈ electricity ($0.04/month at the design volume, 15 mWh per call) plus hardware already
+owned; latency 1,040 / 1,441 ms p50 / p95; privacy — article text never leaves the machine; memory —
+the model takes the 8 GB GPU; reproducibility — pinned weights, pinned vLLM, temperature 0 and a
+seed. API: $15.64/month at a Flash-class list price for the same measured tokens; no GPU; text
+leaves the machine; the provider can change the model behind the name. **Chosen: self-hosted.** The
+accepted cost: a 3B model that is weaker than a frontier API, and a GPU dependency that Lab 4 must
+reach over HTTP from Minikube. Design 7.1 A7 and 6.7.
+
+### 16. What is RLHF, in three sentences? Which part of the pipeline does the reward model replace?
+
+A supervised-tuned model generates several answers per prompt and humans rank them. A reward model
+is trained on those rankings to predict which answer a human would prefer, and the language model is
+then optimised (e.g. with PPO) to maximise that reward while staying close to the original. The
+reward model replaces the **human rater in the loop**: it stands in for the human preference judgement
+at a scale no human panel could provide.
+
+### 17. What is the training-serving skew equivalent for a retrieval pipeline? Give a concrete case in your project where the index at serving time differs from the one you evaluated. `*`
+
+Evaluating against one index and serving from another: different chunking, embedding model, corpus
+version or retrieval settings. Concrete case here: the sweep rebuilds the index at chunk size 64 and
+256; had it crashed mid-sweep, the database would hold a 64-word index while `conf/llm.yaml` says
+128. Two guards: the sweep restores the index under the committed config in a `finally`, and
+`Retriever` refuses an index whose `rag_config_version` differs from the file. What is *not* guarded
+yet: a re-backfilled warehouse changes the precedents without changing the config — visible only as
+a different `corpus_sha256`.
+
+### 18. Name the metrics for an LLM service that have nothing to do with answer quality, and say which of them your Lab 4 monitoring will collect. `*`
+
+Latency (p50, p95, time to first token), throughput, error and timeout rate, tokens in/out per
+request, prefix-cache hit rate, cost per request and per month, GPU memory and power, queue depth,
+invalid-output rate. Lab 4 collects latency p50/p95, error rate, tokens per request, invalid-label
+rate and month-to-date spend against M13; GPU power and memory stay in the evaluation runs, because
+the GPU is outside the cluster.
+
+### 19. Your API provider changes the model behind the same name. Which of your runs would reveal it, and how soon? `*`
+
+Rerunning `make llm-eval MODE=rag` on the committed evaluation set: same prompt hash, same config
+hash, same evaldata hash — so a moved macro-F1, judge score or token count can only be the model.
+The run also records the served model name the server reports (`served_model_root`), which some
+providers update. Soon enough if it is scheduled — a nightly rerun is ~2 minutes here — and not at
+all if it is not; that schedule belongs in Lab 4.
+
+### 20. Why does the LLM baseline log the same metric as the Lab 2 baseline, where the task is the same? What decision does that comparison inform? `*`
+
+So the two sit in the same column on the same rows: tier 1 scores 0.2926 macro-F1 on the 102
+abstained articles, zero-shot 0.3817, retrieval + LLM 0.4079, and a plain vote of the retrieved
+precedents 0.4730. That informs whether the assist is worth deploying on the abstained slice at
+all, and what to deploy. Answer from these four numbers: yes, the
+abstained slice is worth an assist — every alternative beats the champion's own guess there — but
+the category to show the editor is the precedent vote, with the LLM's reason beside it, until a new
+prompt makes an LLM row beat 0.4730. Without the shared metric on shared rows, "the LLM looks good"
+would have been the whole conclusion.

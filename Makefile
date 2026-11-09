@@ -23,7 +23,7 @@ AIRFLOW := $(COMPOSE) exec -T airflow-scheduler airflow
         test
 
 help: ## Show the available targets
-	@grep -E "^[a-zA-Z_-]+:.*?## .*$$" $(MAKEFILE_LIST) | awk -F":.*?## " "{printf \"  %-14s %s\\n\", \$$1, \$$2}"
+	@grep -hE "^[a-zA-Z_-]+:.*?## .*$$" $(MAKEFILE_LIST) | awk -F":.*?## " "{printf \"  %-14s %s\\n\", \$$1, \$$2}"
 
 # ----------------------------------------------------------------- environment ---
 

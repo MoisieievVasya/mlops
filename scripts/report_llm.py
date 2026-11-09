@@ -172,8 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         for target in TARGETS:
             text = target.read_text(encoding="utf-8")
             patched = re.sub(
-                r"(<!-- LLM:START -->\n).*?(\n<!-- LLM:END -->)",
-                lambda match: match.group(1) + block + match.group(2),
+                # `.*?` may be empty: a fresh pair of markers has nothing between them.
+                r"(<!-- LLM:START -->\n).*?(<!-- LLM:END -->)",
+                lambda match: match.group(1) + block + "\n" + match.group(2),
                 text,
                 flags=re.DOTALL,
             )

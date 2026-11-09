@@ -49,7 +49,7 @@ serve:
 retrieval:
   embedding_model: BAAI/bge-small-en-v1.5  # 384 dimensions, ONNX on CPU via fastembed
   embedding_dim: 384
-  chunk_size: 128          # words per guide chunk
+  chunk_size: 256          # words per guide chunk; 256 won the 64/128/256 sweep (design 7.2)
   chunk_overlap: 16        # words shared by consecutive chunks
   top_k: 4                 # guide chunks handed to the prompt; hit rate is hit@top_k
   top_k_precedents: 6      # nearest labelled articles handed to the prompt

@@ -155,7 +155,7 @@ One row per category. Every row carries a number or an explicit assumption.
 | **Reproducibility** | Any registered model can be rebuilt from `(git commit, DVC data version, params.yaml)` by one command, and the resulting metrics must match the logged ones within **±0.005 macro-F1** (tolerance for non-deterministic thread scheduling; seeds are pinned). Environment pinned by `uv.lock`; `make setup` + `make lint` succeed on a clean clone. |
 | **Adaptability** | New data: a new month is absorbed by a scheduled run, no code change. New model: promoted behind an alias, with a one-command rollback to the previous version, **rollback ≤ 10 min**. New *category*: requires a change to the versioned `taxonomy.yaml` and a retrain — **Assumption: at most 2 taxonomy changes per year**; it is a deliberate, reviewed event, not an automatic one. |
 | **Observability without ground truth** | **Assumption: only ~45% of articles ever receive a confirmed label** (the abstained ~40% plus a forced 5% random audit). For the unlabelled remainder the system must compute, without labels: predicted-category distribution PSI, mean and distribution of top-1 confidence, input text drift, share of missing deks, and out-of-vocabulary rate. Every alert in section 6.6 must be reachable from this set alone. |
-| **Cost and resource ceilings** | Local: must run on **16 GB RAM, 4 CPU, no GPU** (Minikube given 4 GB, per Appendix 3). Cloud design estimate: **≤ $900/month** (section 6.7). Lab 3 LLM spend ceiling: **$100/month**; a run that would exceed the month's token budget fails rather than silently billing. |
+| **Cost and resource ceilings** | Local: must run on **16 GB RAM, 4 CPU, no GPU** (Minikube given 4 GB, per Appendix 3). Cloud design estimate: **≤ $900/month** (section 6.7). Lab 3 LLM spend ceiling: **$100/month**; a run that would exceed the month's token budget fails rather than silently billing. *Lab 3:* the core system still needs no GPU; the LLM assist alone uses one (8 GB, local vLLM) or, without it, an API by a change to `conf/llm.yaml` (7.1 A7). |
 
 ### 4.3 Scope
 
@@ -200,6 +200,29 @@ editor-chosen category per article — so a multi-label model would be trained o
 `POLITICS` with gold label `POLITICS` is indistinguishable from a false positive. We would be unable
 to tell a good multi-label model from a bad one. If the product later grows a second section slot,
 this is the first thing to revisit.
+
+#### The LLM component's job (Lab 3)
+
+**Shape: the same task, done by an LLM — on the slice where the model gives up.** The LLM does not
+replace the classifier and does not see the articles the classifier is confident about. When the
+Lab 2 model's top-1 probability is below τ (0.6), the article is abstained — 31.2% of the 2018+
+hold-out, 5,382 of 17,257 — and today it lands in an editor's queue with nothing attached. The LLM
+component's job is to turn that abstention into a **reviewed suggestion**: one of the 17 serving
+categories, a one- or two-sentence reason, and the ids of the passages the reason relies on. The
+editor still decides; the assist shortens the decision (F8).
+
+| | The contract |
+| --- | --- |
+| **Input** | the article's headline and dek — never the byline (6.5) |
+| **Output** | `{"category": one of the 17, "reason": text, "cited": [chunk ids]}`, enforced by a JSON schema whose `category` is an enum, so an out-of-taxonomy label cannot be returned |
+| **Corpus it answers from** | (a) the **editorial taxonomy guide** — 17 pages written for this project, one per serving category, public, in [`docs/taxonomy_guide/`](taxonomy_guide/); (b) **2,550 precedents** — 150 per category from the 2012–2016 training window of the News Category Dataset (public, CC BY 4.0), each with the category an editor chose. Both are in the repository or rebuilt from it; nothing is private |
+| **Metric** | **macro-F1 on the evaluation set** — the Lab 2 metric, computed on the same 102 rows the Lab 2 model is scored on, so the two baselines sit side by side; plus agreement with the editor and an LLM-as-judge score for the reason (5.4) |
+| **Budget** | the editor's queue, not the publish hook: p95 of a few seconds is acceptable (6.3); spend under the M13 ceiling of $100/month (4.2) |
+
+Why this shape rather than "an auxiliary job over a corpus": the project *is* a text-classification
+project, so the LLM can be asked the identical question and graded with the identical metric. That
+comparison is the useful one — it says whether an LLM on the abstained slice is worth its tokens
+against the model that already runs there.
 
 ### 5.2 Data
 
@@ -347,7 +370,7 @@ field does. 7.2 reports what the model's per-class recall looks like across that
 | **A time axis** | ✅ pass | A real `date` field spanning 2012-01-28 → 2022-09-23, 129 months. The batch is the Airflow run's data interval keyed on that field, never the clock; Lab 4 emulates drift by replaying months whose topic mix genuinely differs (2019 vs 2020 is a natural shock, not a synthetic one). No manufactured timestamps. |
 | **Enough history to hold out a period** | ✅ pass *(dates revised in Lab 2)* | 129 months. Train 2012-01 → 2016-12 (60 months, 162,381 articles), validate across 12 monthly rolling-origin folds over 2017 (29,889), hold out **2018-01 → 2022-09 (57 months, 17,257 articles)** and touch it once. The Lab 1 dates assumed a flat arrival rate the archive does not have — see 5.4. |
 | **Labels with a known arrival delay** | ⚠️ pass with a plan | In the archive, labels are immediate (editor tagged at publish), so the archive alone would let us pretend the problem away. The production delay structure is declared in the table above, and **Lab 4 simulates it**: the serving log holds predictions back from the metric job for a sampled delay, and 52% of rows never get a label at all. The compensating plan — the 5% forced audit and the label-free alert set — is the design artefact, not the dataset. |
-| **A text surface or documented corpus** | ✅ pass | The data *is* text. Lab 3 retrieves over two corpora we control: (a) the ~195k historical articles before the hold-out, embedded and stored in pgvector, giving retrieval-based precedents with their confirmed categories; (b) an authored **editorial taxonomy guide** — one page per serving category with inclusion and exclusion rules and three canonical examples — versioned in `docs/taxonomy_guide/`. (b) is written by us in Lab 3 and is the "documented corpus" the checklist asks for; "none yet, will find one" is explicitly not the answer here. |
+| **A text surface or documented corpus** | ✅ pass *(revised in Lab 3)* | The data *is* text. Lab 3 retrieves over two corpora we control: (a) **precedents** — historical articles from before the hold-out with their confirmed categories, embedded and stored in pgvector; (b) an authored **editorial taxonomy guide** — one page per serving category with inclusion and exclusion rules and three canonical examples — versioned in `docs/taxonomy_guide/`. (b) is written by us in Lab 3 and is the "documented corpus" the checklist asks for. **What changed in Lab 3:** (a) is a stratified sample, 150 per category from 2012–2016 (2,550 articles), not all ~195k. Equal counts per category give the small categories the same chance to be retrieved as `POLITICS` (R5); the training window keeps every precedent strictly before the 2018+ hold-out the evaluation set comes from; and 2.6k rows keep the index and the CPU embedding model well under 1 GB for Lab 4. The sample size is `retrieval.precedents_per_category` in `conf/llm.yaml`. |
 
 ### 5.3 Techniques
 
@@ -360,7 +383,21 @@ reported number can be read.
 | 0 — rule | hand-written keyword lexicon, ~20 terms per category, first match wins | **Assumption: 0.25–0.35** | the honest "do we need ML at all" check; also the fallback if the model service is down for a long outage |
 | **1 — baseline (Lab 2 production model)** | TF-IDF (word 1–2 grams + char 3–5 grams, min_df=3) → **linear SVM, hinge loss, L2, trained by SGD**; probabilities via Platt calibration on a held-out slice | **Assumption: 0.62–0.68** | CPU-only, trains in minutes, deterministic under a pinned seed, inspectable per-feature. This is a real production model for this problem, not a stand-in. |
 | 2 — candidate | fine-tuned `distilroberta-base`, or frozen sentence embeddings → calibrated logistic head | **Assumption: +0.04–0.08 macro-F1** | must clear the promotion gate of 5.4 *including the latency budget*, or the baseline keeps serving |
-| 3 — assist (Lab 3) | retrieval-augmented LLM over the article archive + taxonomy guide, run **only on the abstained slice** | n/a — evaluated on the editor-agreement rate, not accuracy | turns an abstention into a reviewed suggestion with a reason; cost-bounded by the slice |
+| 3 — assist (Lab 3) | retrieval-augmented LLM over the article archive + taxonomy guide, run **only on the abstained slice** | *Revised in Lab 3:* macro-F1 and editor agreement on the abstained evaluation set, against tier 1 on the same rows (7.2) | turns an abstention into a reviewed suggestion with a reason; cost-bounded by the slice |
+
+**As built (Lab 3) — tier 3.** Everything below is a value in [`conf/llm.yaml`](../conf/llm.yaml),
+not in code.
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| LLM | **Qwen2.5-3B-Instruct, AWQ 4-bit** (`Qwen/Qwen2.5-3B-Instruct-AWQ`, 3.1B parameters, 1.95 GiB of weights) | the largest instruct model that leaves room for a KV cache on an 8 GB laptop GPU; 4-bit is what makes it fit (7.1 A7) |
+| Serving | **vLLM 0.30.0**, OpenAI-compatible, `temperature 0`, fixed seed, `max_tokens 256`, `max_model_len 4096` | the course reference; the client is the OpenAI SDK, so an API is a config change |
+| Output | JSON schema with `category` as an enum of the 17 names | an invalid label is impossible rather than a post-processing problem |
+| Embeddings | **BAAI/bge-small-en-v1.5**, 384 dims, ONNX on CPU through fastembed | small enough for a CPU pod in Lab 4; no torch in the project environment |
+| Vector store | **pgvector 0.8.7** inside the warehouse PostgreSQL, exact cosine search | 2.6k rows: a sequential scan is milliseconds and exact, so the evaluated ranking is the served one (7.1 A8) |
+| Chunking | guide pages cut into **256-word windows, 16 words overlap**, each prefixed with its category; precedents are one row per article | the sweep in 7.2 chose 256 from 64 / 128 / 256 (128 was the starting value) |
+| Retrieval | **top-k = 4** guide chunks and **6** nearest precedents per question | — |
+| Prompts | [`prompts/classify_zeroshot.md`](../prompts/classify_zeroshot.md), [`prompts/classify_rag.md`](../prompts/classify_rag.md), judge [`prompts/judge_grounded.md`](../prompts/judge_grounded.md) — files, hashed on every run | a prompt edited is a new run with a new hash; the old run stays reproducible |
 
 **Why SGD and not liblinear (Lab 2).** The Lab 1 text said `LinearSVC`, which is liblinear's
 coordinate descent. Measured on one rolling-origin fold — 162,335 rows, 466,804 features after
@@ -466,6 +503,59 @@ production.
 
 A single aggregate improvement is never sufficient — the per-class floor exists because the easiest
 way to raise macro-F1 is to sacrifice a small category, and that is a product regression.
+
+#### Evaluating the LLM component (Lab 3)
+
+**The evaluation set** — [`eval/llm_evalset.jsonl`](../eval/llm_evalset.jsonl), 102 questions,
+built once by `make evalset` and committed; its sha256 is a tag on every run.
+
+- **Where the questions come from.** Hold-out articles (2018-01 → 2022-09) on which
+  `newsflow-category-router@champion` abstains, 6 per serving category, picked by a seeded hash. They
+  are real articles, so no model wrote them and there is no self-preference bias in *what* is
+  asked; the bias that remains is in *which* articles — the ones the Lab 2 model finds hard —
+  which is the slice the assist serves, so it is the right bias.
+- **Reference answer**: the editor's category. **Relevant document**: the guide page of that
+  category (`guide/<slug>`); a retrieved chunk is relevant when it was cut from that page, so the
+  relevance judgement does not change when the chunk size does.
+- **No question quotes the document it points at.** The guide's examples are 2012–2016 headlines,
+  the questions are 2018+, and a test fails if any question shares a run of six words with its page.
+  Precedents stop at 2017-01-01, so no question can retrieve itself.
+
+**Metrics, all computed by `newsflow.llm.evaluate` and logged as one run per configuration:**
+
+| Metric | What it measures | Gating? |
+| --- | --- | --- |
+| hit rate @ k, hit rate @ 1, MRR @ k | whether the guide page of the right category is among the top-k chunks, and how high | retrieval quality; read with the answer metric, never alone |
+| precedent label hit rate, k-NN vote macro-F1 | whether the precedents carry the right category, and how well a plain plurality vote of them does | the retrieval-only baseline the LLM must beat (7.1 A2) |
+| **macro-F1 on the evaluation set** | the Lab 2 metric, on the same 102 rows as tier 1 | **primary** |
+| agreement with the editor; rescued / broken rate vs tier 1 | accuracy, and how often the assist fixes or breaks the champion's top-1 | secondary |
+| judge score (1–5) and its control | whether the reason is supported by the retrieved context (`prompts/judge_grounded.md`); the control re-judges every item with a *different article's* reason | the judge is trusted only while `judge_discrimination` (real − control) stays large |
+| citation-outside-context rate, invalid-label rate | the answer cites something it was not shown; the answer is not one of the 17 | must be 0 |
+| tokens in / out, prefix-cache share, p50 / p95 / cold latency, GPU energy, $/call | cost and latency (6.3, 6.7) | M13 |
+
+**The judge is a model too, and is checked like one.** It sees the article, the context and the
+assistant's answer but **not** the editor's category — correctness is exact match and needs no
+model. It can be wrong in two ways that matter: lenient (everything scores 4–5) or fooled by fluency
+(a well-written reason for a different article scores high). The control measures both on this set,
+on every run: if a stranger's reason scores nearly as well as the real one, the judge column in 7.2
+means nothing. The judge is the same 3B model as the assistant, which invites self-preference; the
+control and the fact that correctness never depends on the judge are what contain it.
+
+**One parameter at a time.** `make llm-sweep` runs the two references (tier 1 on these rows, the LLM
+zero-shot), then rebuilds the index and evaluates for each of `chunk_size` ∈ {64, 128, 256} with
+everything else in `conf/llm.yaml` fixed, then rebuilds the index under the committed file.
+
+```mermaid
+flowchart LR
+    E["Evaluation set<br/>eval/llm_evalset.jsonl<br/>102 abstained hold-out articles,<br/>editor category + guide page"]
+    R["Retrieval + answer<br/>newsflow.llm.assist<br/>conf/llm.yaml + one override"]
+    M["Metrics<br/>hit@4 · MRR@4 · macro-F1 · agreement<br/>judge: prompts/judge_grounded.md + control"]
+    F["MLflow run, experiment newsflow-category-router<br/>params · metrics · prompt_sha256 · judge_prompt_sha256<br/>evalset_sha256 · index_version · git_commit"]
+    C["Change one parameter<br/>retrieval.chunk_size: 64, 128, 256<br/>make llm-sweep"]
+    E --> R --> M --> F
+    F -->|"compare with the previous run, pick the next value"| C
+    C -->|"rebuild the index, run again"| R
+```
 
 ### 5.5 Human in the loop
 
@@ -585,7 +675,7 @@ the real cluster topology, so there is no Kubernetes vocabulary here yet.*
 
 ```mermaid
 flowchart TB
-    subgraph LAPTOP["Laptop — 16 GB RAM, 4 CPU, no GPU · Docker Desktop + Minikube 1.33.1 (4 GB)"]
+    subgraph LAPTOP["Laptop — 16 GB RAM floor, 4 CPU · Docker Desktop + Minikube 1.33.1 (4 GB) · 8 GB NVIDIA GPU, vLLM only (Lab 3)"]
       direction TB
 
       subgraph STORE["storage and state"]
@@ -605,7 +695,7 @@ flowchart TB
       subgraph SERVE["serving"]
         direction LR
         API["newsflow model service<br/>FastAPI + the registered model<br/>POST /v1/categorize · /healthz · /readyz<br/>↳ GCP: GKE behind an internal load balancer"]
-        VLLM["vLLM 0.30.0, CPU image (Lab 3)<br/>OpenAI-compatible, abstained slice only<br/>↳ GCP: Vertex AI generative AI"]
+        VLLM["vLLM 0.30.0 on the host GPU (Lab 3)<br/>Qwen2.5-3B-Instruct AWQ 4-bit, OpenAI-compatible<br/>abstained slice only, called over HTTP<br/>↳ GCP: Vertex AI generative AI"]
       end
 
       subgraph OBS["observability"]
@@ -639,7 +729,46 @@ flowchart TB
 **Consistency rule.** Every component in the three diagrams appears in section 6.2 and nowhere else
 is a component introduced. The components are: MinIO-compatible object store, DVC, PostgreSQL 16,
 Airflow, MLflow, Feast, the `newsflow` model service, vLLM, Evidently, Prometheus + Grafana, and the
-image registry. That is the complete list, in both directions.
+image registry. That is the complete list, in both directions. *Lab 3:* Diagram 4 adds no
+component — pgvector is an extension inside the PostgreSQL above and vLLM is already listed; the
+embedding model is a library inside the processes that call it.
+
+#### Diagram 4 — The retrieval pipeline (Lab 3)
+
+Ingestion on top, the query path underneath, one configuration file holding every setting of both.
+Every name is the name in the repository.
+
+```mermaid
+flowchart LR
+    CFG(["conf/llm.yaml<br/>chunk_size 256 · overlap 16<br/>bge-small-en-v1.5 · top_k 4 + 6 precedents<br/>hash → rag_config_version"])
+
+    subgraph ING["Ingestion — make index"]
+      direction LR
+      C1["Corpus<br/>docs/taxonomy_guide/ — 17 pages<br/>+ 2,550 precedents from dwh/raw,<br/>150 per category, 2012–2016"]
+      C2["Chunk<br/>guide: 256-word windows,<br/>16 overlap, category-prefixed<br/>precedent: one row per article"]
+      C3["Embed<br/>BAAI/bge-small-en-v1.5<br/>fastembed, ONNX, CPU"]
+      C4["Index — pgvector 0.8.7<br/>rag.chunks + rag.index_meta<br/>rebuilt whole by make index,<br/>prints the document count"]
+      C1 --> C2 --> C3 --> C4
+    end
+
+    subgraph QRY["Query path — newsflow.llm.assist"]
+      direction LR
+      Q1["Question<br/>an article the champion<br/>abstained on (eval set,<br/>Lab 4: the review queue)"]
+      Q2["Retrieve top-k<br/>4 guide chunks + 6 precedents,<br/>exact cosine; refuses an index<br/>built under another config"]
+      Q3["LLM — vLLM 0.30.0<br/>Qwen2.5-3B-Instruct-AWQ<br/>prompts/classify_rag.md (hashed)<br/>JSON schema, category ∈ 17"]
+      Q4["Answer<br/>category · reason · cited ids<br/>tokens, latency, GPU energy<br/>logged to MLflow"]
+      Q1 --> Q2 --> Q3 --> Q4
+    end
+
+    CFG -.-> C2
+    CFG -.-> C3
+    CFG -.-> Q2
+    C4 -->|"nearest chunks"| Q2
+```
+
+*Corpus in, answer out, every setting in one file.* The index records the `rag_config_version` it
+was built under; the query path compares it with the file and stops if they differ, so the index an
+evaluation measured cannot silently stop being the index that serves.
 
 ### 6.2 Infra
 
@@ -676,7 +805,9 @@ without editing the compose file.
 | Tracking + registry | ✅ | MLflow 3.16.1, PostgreSQL backend, object-store artifacts, `--serve-artifacts` | 5001 |
 | Data versioning | ✅ | DVC 3.67.1 + dvc-s3 3.3.0, remote `minio` → `s3://newsflow-dvc` | — |
 | Feature store | ✅ offline, online registered | Feast 0.66.0, Parquet offline, PostgreSQL online and registry | — |
-| Model service, vLLM, Evidently, Prometheus, Minikube | Lab 3–4 | — | — |
+| Vector store | ✅ Lab 3 | pgvector 0.8.7 in the warehouse PostgreSQL (image `pgvector/pgvector:0.8.7-pg16-trixie`), schema `rag` | 5433 |
+| LLM inference | ✅ Lab 3 | vLLM 0.30.0 on the host GPU, outside compose (`make llm-serve`): a GPU is not reachable from Docker Desktop's VM | 8000 |
+| Model service, Evidently, Prometheus, Minikube | Lab 4 | — | — |
 
 One deviation from the Appendix-3 reference worth recording: MLflow runs with `--serve-artifacts`
 and clients set `MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false`. Without it the server hands the
@@ -696,7 +827,7 @@ does not resolve from the laptop, and `load_model` hangs in retries rather than 
 | Model and data monitoring | Evidently | [Vertex AI Model Monitoring](https://cloud.google.com/vertex-ai/docs/model-monitoring/overview) |
 | Metrics store and dashboards | Prometheus + Grafana | [Cloud Monitoring](https://cloud.google.com/monitoring/docs) |
 | Vector store (Lab 3) | `pgvector 0.8.7` in the same PostgreSQL | [Vertex AI Vector Search](https://cloud.google.com/vertex-ai/docs/vector-search/overview) |
-| LLM inference (Lab 3) | vLLM `0.30.0`, CPU image | [Vertex AI generative AI](https://cloud.google.com/vertex-ai/generative-ai/docs) |
+| LLM inference (Lab 3) | vLLM `0.30.0` on an NVIDIA GPU, `Qwen/Qwen2.5-3B-Instruct-AWQ` *(Lab 1 said the CPU image; the reference laptop turned out to have an 8 GB GPU, see 7.1 A7)* | [Vertex AI generative AI](https://cloud.google.com/vertex-ai/generative-ai/docs) |
 
 **Two deliberate divergences.** Both rows are named above, priced in 6.7, and then *not* used —
 which is a different thing from not knowing about them.
@@ -745,6 +876,29 @@ afterthought: the candidate is allowed to exist only inside a budget that was re
 on 1 CPU (to be measured in Lab 4 and written into 7.3). Two replicas give ~10× headroom over the
 burst, sized for the failure of one. Batch re-scoring: 14,000 articles ÷ 50/s ≈ 5 min, inside the
 15-minute budget.
+
+**The LLM assist (Lab 3) — measured, not budgeted.** The assist is not on the publish hook: it
+runs on an article the classifier already abstained on, and its answer is read by an editor in the
+review queue minutes later. Its budget is therefore **p95 ≤ 5 s per suggestion**, not 300 ms. Measured
+on the configured run, 102 sequential calls on the RTX 5070 Laptop GPU: **p50 1,040 ms, p95
+1,441 ms**, the first (cold, after a prefix-cache reset) 1,054 ms; zero-shot is 431 / 558 ms. The
+retrieval half — embedding the question on CPU and an exact pgvector scan over 2,584 rows — is a
+few tens of milliseconds of that; the rest is the 3B model's prefill of ~1,400 tokens and decode of
+~90. The tail stays close to the median because calls are sequential (no queueing) and
+`max_tokens` caps the output. Under Lab 4's load several editors' requests share one GPU; vLLM
+batches them, so throughput rises and p95 grows with queue depth — that, not the model, is what the
+Lab 4 dashboard has to watch.
+
+**Local inference or an API — what each costs (Lab 3).** We self-host: **Qwen2.5-3B-Instruct, AWQ
+4-bit (1.95 GiB of weights), on vLLM 0.30.0, on an 8 GB RTX 5070 Laptop GPU, 6.1 GiB peak GPU
+memory with the KV cache, p50 1.0 s / p95 1.4 s.** The money is electricity — 15 mWh per call, $0.04
+a month at the design volume — and the GPU we already have; the corpus and every article stay on the
+machine (6.5); weights, server version, temperature 0 and seed are pinned, so a run can be repeated.
+What it costs us is quality and reach: a 3B model reads the guide less well than a frontier model
+would, and the GPU is outside the Minikube cluster, so Lab 4 calls it over HTTP from a thin pod. An
+API would cost ~$15.64 a month for the same measured tokens at a Flash-class list price, answer with
+a stronger model at similar or better latency, need no GPU — and send every article to a third
+party and let the provider change the model behind the name. 7.1 A7 records the decision.
 
 ### 6.4 Security
 
@@ -907,6 +1061,22 @@ opened from the environment this document was written in — see section 0 of
 [Google Cloud pricing calculator](https://cloud.google.com/products/calculator) before it is quoted
 as a number rather than an order of magnitude.
 
+**Measured in Lab 3 — the LLM line, from our own runs.** The table above prices the LLM at
+~1,500 tokens in and ~300 out per call on a hosted Flash-class model, $50/month. The configured
+assist (7.2) measures **1,410 in and 92 out per call** — the JSON answer is shorter than assumed.
+
+| | Per call | Per month, 24,000 calls |
+| --- | --- | --- |
+| **Local, as run** — GPU energy from the board's power sensor, 49 W mean over 113 GPU-seconds for 102 calls, at 4.32 UAH ($0.104) per kWh | 15 mWh ≈ **$0.0000016** | **≈ $0.04** |
+| Same measured tokens at a Flash-class API list price ($0.30 / $2.50 per million in / out) | **$0.00065** | **≈ $15.64** |
+| The 6.7 assumption above | ≈ $0.002 | $50 |
+
+The local figure counts the GPU board only, not the rest of the laptop, and not the hardware: it is
+the marginal cost of running the assist on a machine that exists anyway. Either way the LLM line is
+a rounding error against the $100 M13 ceiling, so the sensitivity point above stands with a smaller
+number: at 10× volume the API line would be ~$160/month, and the local GPU would need batching
+rather than money.
+
 ### 6.8 Integration points
 
 | | **Upstream** | **Downstream** |
@@ -1033,6 +1203,37 @@ At 90 MB of monthly batch text it buys scale we do not need, and it cannot run o
 Labs 2–4 must run on. Noted as the first thing to revisit if the corpus grows past what one machine
 can hold, or if a second and third publisher (R2) turn the single feed into real ingestion volume.
 
+**A7 — An LLM API instead of self-hosted inference (Lab 3).**
+*Pros:* a stronger model than fits on an 8 GB GPU, at similar or better latency; no GPU at all, so
+the assist runs on any laptop and inside Minikube without an external endpoint; no model server to
+operate. Priced on our own measured tokens (1,410 in / 92 out per call) it is **~$0.00065 per call,
+~$15.64 a month** at the design volume — well inside the $100 ceiling.
+*Cons:* every abstained article — unpublished drafts, in production — leaves the machine for a third
+party, which 6.5 avoids by default; the provider can change the model behind the same name, so a
+rerun of the evaluation set is no longer a rerun of the same model (only a scheduled re-evaluation
+would notice); rate limits and outages sit outside our control; and a key to manage and rotate. On
+the other side, what self-hosting costs us is model quality — a 3B, 4-bit model (7.2) — and a GPU
+that Lab 4's cluster reaches over HTTP.
+*Rejected* for the default configuration, because this machine has a GPU that holds a 3B model with
+room for a KV cache, and privacy and reproducibility are free with it. **Kept as a configuration**, not
+a code path: `llm.base_url`, `llm.model` and `llm.api_key_env` in `conf/llm.yaml` point the same client
+at any OpenAI-compatible API, and the key lives in `.env`. Lab 1 planned vLLM's CPU image; it would
+answer one short prompt in a couple of seconds with a 0.5B model, which the measured GPU numbers make
+unnecessary here — it stays the fallback for a machine with neither a GPU nor an API key.
+
+**A8 — Qdrant (a dedicated vector database) instead of pgvector (Lab 3).**
+*Pros:* built for the job — HNSW by default, payload filtering, quantised vectors, snapshots, a
+clean HTTP API; scales to tens of millions of vectors without touching the warehouse; a separate
+process means a heavy query load cannot slow the warehouse.
+*Cons:* one more stateful service to run, back up, secure and monitor, in a stack whose 6.2 already
+holds nine; the precedents' text and labels live in PostgreSQL, so a second store means a second
+copy kept consistent by hand — and an index that drifts from the warehouse is exactly the
+training-serving skew Lab 3 is meant to prevent; at 2,601 rows an exact scan in PostgreSQL takes
+milliseconds, so the ANN speed Qdrant offers buys nothing measurable. One transaction can replace
+the index and its meta row together in PostgreSQL; across two stores it cannot.
+*Rejected* at this scale. The named upgrade path if the corpus grows past ~1M chunks or needs
+filtered ANN at low latency — and it is a change to `newsflow.warehouse.nearest`, one function.
+
 ### 7.2 Experiment results
 
 *Filled in Lab 2. The tables below are generated from the tracking server by
@@ -1136,6 +1337,89 @@ where these categories live; and τ needs tuning — at 0.6 the model auto-accep
 above the 60% target, while its worst categories are at zero recall, which is the wrong trade.
 
 
+#### Lab 3 — the LLM assist on the abstained slice
+
+*Generated from the tracking server by `make llm-report`, like the Lab 2 tables above. The setup is
+in 5.1 (the job), 5.3 (the components) and 5.4 (the evaluation set and the metrics).*
+
+<!-- LLM:START -->
+**The same evaluation set, four ways** — macro-F1 is the Lab 2 metric, on the same rows for every tier:
+
+| Tier | What answers | Macro-F1 | Agreement with the editor | Rescued / broken vs tier 1 |
+| --- | --- | --- | --- | --- |
+| 1 | `newsflow-category-router@champion` (Lab 2), its top-1 below τ | **0.2926** | 27.5% | — |
+| — | plurality vote of the 6 nearest precedents (retrieval only, 7.1 A2) | 0.4730 | 50.0% | — |
+| 3 | LLM zero-shot, category names only | **0.3817** | 40.2% | 25.5% / 12.7% |
+| 3 | LLM + retrieval (guide + precedents), chunk 256 | **0.4079** | 46.1% | 28.4% / 9.8% |
+
+**One parameter, three values** — `retrieval.chunk_size`, everything else in `conf/llm.yaml` fixed (top-k = 4, overlap = 16):
+
+| chunk_size (words) | guide chunks | hit@4 | MRR@4 | hit@1 | Macro-F1 | Agreement | Judge, real / control (1–5) | Tokens in / call | p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 64 | 105 | 0.6765 | 0.5441 | 0.4608 | 0.3900 | 44.1% | 3.29 / 1.07 | 1,020 | 945 / 1,315 |
+| 128 | 51 | 0.6275 | 0.5319 | 0.4608 | 0.3739 | 40.2% | 3.46 / 1.19 | 1,282 | 1,008 / 1,343 |
+| 256 | 34 | 0.7451 | 0.5572 | 0.4412 | 0.4079 | 46.1% | 3.49 / 1.15 | 1,410 | 1,040 / 1,441 |
+
+**Cost and latency per run** — sequential calls, the first after a prefix-cache reset:
+
+| Run | Calls | Tokens in / out per call | Prefix-cache hits | p50 / p95 / cold ms | GPU-s, mean W | Energy, Wh | Local $ / call | API-equivalent $ / call | API-equivalent $ / month |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| zero-shot | 102 | 250 / 45 | 76% | 431 / 558 / 495 | 45, 49 | 0.61 | $0.000001 | $0.00019 | $4.51 |
+| rag, chunk 64 | 102 | 1,020 / 89 | 34% | 945 / 1,315 / 946 | 104, 49 | 1.42 | $0.000001 | $0.00053 | $12.67 |
+| rag, chunk 128 | 102 | 1,282 / 92 | 32% | 1,008 / 1,343 / 1,017 | 111, 49 | 1.53 | $0.000002 | $0.00062 | $14.76 |
+| rag, chunk 256 | 102 | 1,410 / 92 | 32% | 1,040 / 1,441 / 1,054 | 113, 49 | 1.54 | $0.000002 | $0.00065 | $15.64 |
+
+**What the configured run was answered with:**
+
+| | |
+| --- | --- |
+| model | `Qwen/Qwen2.5-3B-Instruct-AWQ` served by vLLM 0.30.0 as `qwen2.5-3b-instruct-awq`, on NVIDIA GeForce RTX 5070 Laptop GPU |
+| `prompt_sha256`, rag | `a6a0c7b7a00b1b27…` (`prompts/classify_rag.md`) |
+| `prompt_sha256`, zero-shot | `7859b5c614b7e1f9…` |
+| `judge_prompt_sha256` | `9e102bfb9b8cd307…` |
+| `evalset_sha256` | `cef6368a22694047…` (102 questions) |
+| `index_version` / `rag_config_version` | `ix.32f2e2353bd7` / `rc1.7483c0b3035b` |
+| `git_commit` | `b5e65ad7eac4` |
+<!-- LLM:END -->
+
+<!-- LLM-READING:START -->
+**Reading these numbers.**
+
+- **The LLM beats the Lab 2 model on the slice it is meant for.** On the 102 articles the champion
+  abstains on, the champion's own top-1 scores 0.2926 macro-F1 (27.5% agreement). The LLM with
+  retrieval at the configured chunk size scores **0.4079 (46.1%)**: it rescues 28.4% of the
+  articles the champion gets wrong and breaks 9.8% it gets right. Zero-shot already reaches 0.3817,
+  so most of the gain is the LLM reading the headline, not the index.
+- **The plain vote of the retrieved precedents beats every LLM row — 0.4730, 50.0%.** The
+  retrieval is doing more than the 3B model does with it: the prompt tells the model to treat
+  precedents "as evidence, not votes" and to follow the guide when they disagree, and on this slice
+  the precedents are right more often than the model's reading of the guide. That is the most
+  useful number in the table. It says the next experiment is the prompt (a new file, a new hash),
+  and that until an LLM row beats 0.4730, the category an editor is shown should be the precedent
+  vote, with the LLM supplying the reason — which is what the judge measures, not what macro-F1
+  does. The prompt was not tuned on this set: changing it to chase this number on the same 102 rows
+  would turn the evaluation set into a training set.
+- **Chunk size: 256 wins, and the direction is not monotone.** hit@4 goes 0.6765 → 0.6275 → 0.7451
+  and macro-F1 0.3900 → 0.3739 → 0.4079 for 64 → 128 → 256 words. At 256 words a guide page is two
+  chunks, so the top-4 nearly always contains half of the right page; at 64 the right page's rule
+  is split across five or six small chunks and competes with similar-sounding rules on neighbouring
+  pages. hit@1 moves the other way (0.4608 → 0.4412): small chunks are more precise at rank 1, and
+  rank 1 is not what the model reads. `chunk_size` is 256 in `conf/llm.yaml` from this table; the
+  rag row above is that run, and the index now serving has the same `index_version` it was
+  evaluated on.
+- **The judge discriminates.** Real reasons average 3.49 of 5; the same articles judged with a
+  different article's reason average 1.15 — 2.34 points apart. Leniency would show as a high control
+  score; there is none. 56% of real reasons score 4 or 5.
+- **What still fails, by name.** 1 answer of 102 is invalid (q101: the model hit `max_tokens` before
+  closing the JSON — the schema constrains the shape, not the length); 3 of 102 cite something they
+  were not shown (q029 and q089 cite `g6` when only `g1`–`g4` exist; q020 cites keywords instead of
+  labels). Both are counted on every run rather than cleaned up after.
+- **Cost is not the constraint; quality is.** The configured run uses 1,410 tokens in and 92 out per
+  call, p50 1,040 ms and p95 1,441 ms sequentially, 15 mWh of GPU energy per call. At the design
+  volume of 24,000 abstained articles a month that is $0.04 of electricity, against $15.64 for the
+  same tokens at a Flash-class API list price — both far under the $100 M13 ceiling (6.3, 6.7).
+<!-- LLM-READING:END -->
+
 ### 7.3 Performance benchmarks
 
 *Placeholder — filled in Lab 4.* Will carry: measured p50/p95/p99 latency per stage against the
@@ -1148,7 +1432,7 @@ Minikube profile.
 | Lab | What it adds to **this** system |
 | --- | --- |
 | **Lab 1** *(done)* | The design above, the three diagrams, and a repository that a reviewer can clone, set up and lint in two commands. |
-| **Lab 2** | Makes layers 1–5 real: the Airflow `ingest_month` DAG, the DVC version point, the quality gate that one bad batch is shown to fail, the Feast point-in-time features, the TF-IDF baseline tracked in MLflow with data version and commit, and a registered model with lineage — then writes the real numbers into 7.2. |
-| **Lab 3** | Adds the tier-3 LLM assist on the abstained slice: pgvector retrieval over the article archive plus the authored taxonomy guide, versioned prompts whose hash appears on every run, an evaluation set with retrieval and answer metrics, and per-run token, cost and latency logging against the M13 ceiling. |
+| **Lab 2** *(done)* | Makes layers 1–5 real: the Airflow `ingest_month` DAG, the DVC version point, the quality gate that one bad batch is shown to fail, the Feast point-in-time features, the TF-IDF baseline tracked in MLflow with data version and commit, and a registered model with lineage — then writes the real numbers into 7.2. |
+| **Lab 3** *(done)* | Adds the tier-3 LLM assist on the abstained slice: pgvector retrieval over 2,550 archive precedents plus the 17-page authored taxonomy guide, Qwen2.5-3B-Instruct (AWQ 4-bit) on vLLM 0.30.0, three versioned prompts whose hash appears on every run, a 102-question evaluation set with retrieval, answer and judge metrics, a chunk-size sweep, and per-run tokens, latency and measured GPU energy against the M13 ceiling. |
 | **Lab 4** | Makes layers 6–7 real: both services containerised and deployed on Minikube with the health contracts of 6.4, Evidently reports on a schedule, the Grafana dashboard, an injected shift that crosses an M5/M8 threshold and reaches a human — and one command that brings the whole system up from a clean clone. Replaces Diagram 3 and fills 7.3. |
 | **Lab 5** | Adds an agent over the system's own artifacts — able to read the registry, the serving log and the drift reports and answer "why did this article get this category and should the model be retrained" — with persisted traces and a ten-task evaluation run twice. |

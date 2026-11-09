@@ -1,0 +1,90 @@
+# The tier-3 LLM assist (design 5.3) — every setting of it, in one file.
+#
+# Lab 3: the LLM component is graded like the Lab 2 model, so it is configured like
+# one. The server address, the model name, the generation parameters, the chunking,
+# the embedding model and top-k all live here and nowhere else. Two copies of a
+# constant drift apart, and the index that was evaluated stops being the index that
+# serves; one copy cannot.
+#
+# Three hashes are taken from this file and stamped on every LLM run:
+#   rag_config_version  — sha256 of the `retrieval` block. It is also written into
+#                         rag.index_meta when the index is built, and the query path
+#                         refuses to answer from an index built under another one.
+#   prompt_sha256       — sha256 of the prompt file the run rendered.
+#   judge_prompt_sha256 — sha256 of the judge prompt, versioned like any other prompt.
+version: "2026-11-09"
+
+# --- inference -------------------------------------------------------------------
+# An OpenAI-compatible endpoint. Locally that is vLLM (`make llm-serve`); switching to
+# an API is a change of base_url, model and api_key_env, not of code. The key itself
+# never lives here or anywhere in the repository — only the NAME of the variable that
+# holds it. A local vLLM needs no key.
+llm:
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen2.5-3b-instruct-awq
+  api_key_env: NEWSFLOW_LLM_API_KEY
+  temperature: 0.0
+  max_tokens: 256
+  seed: 20261026
+  timeout_s: 60
+
+# How `make llm-serve` starts vLLM. Ignored when base_url points at an API.
+serve:
+  vllm_version: "0.30.0"
+  hf_model: Qwen/Qwen2.5-3B-Instruct-AWQ   # 3.1B parameters, AWQ 4-bit, ~2.0 GB of weights
+  host: 127.0.0.1                          # Lab 4 widens this so Minikube can reach it
+  port: 8000
+  max_model_len: 4096
+  gpu_memory_utilization: 0.85
+  max_num_seqs: 16
+
+# --- retrieval -------------------------------------------------------------------
+# Two corpora, one index (design 5.2, checklist item 4):
+#   guide       — docs/taxonomy_guide/*.md, one authored page per serving category,
+#                 chunked by words with the settings below;
+#   precedents  — a stratified sample of articles from the TRAINING window, one row
+#                 per article (a headline + dek is shorter than any chunk), with the
+#                 editor's category. Never the hold-out: an evaluation article must
+#                 not be able to retrieve itself.
+retrieval:
+  embedding_model: BAAI/bge-small-en-v1.5  # 384 dimensions, ONNX on CPU via fastembed
+  embedding_dim: 384
+  chunk_size: 128          # words per guide chunk
+  chunk_overlap: 16        # words shared by consecutive chunks
+  top_k: 4                 # guide chunks handed to the prompt; hit rate is hit@top_k
+  top_k_precedents: 6      # nearest labelled articles handed to the prompt
+  precedents_per_category: 150
+  precedents_from: "2012-01-01"
+  precedents_until: "2017-01-01"   # exclusive; the hold-out starts 2018-01-01
+
+# --- prompts ---------------------------------------------------------------------
+# Files, not strings in code. Editing one changes its hash and therefore the run that
+# used it; the old run stays reproducible from the commit it names.
+prompts:
+  zeroshot: prompts/classify_zeroshot.md
+  rag: prompts/classify_rag.md
+  judge: prompts/judge_grounded.md
+
+# --- evaluation ------------------------------------------------------------------
+evaluation:
+  evalset: eval/llm_evalset.jsonl
+  # The assist runs only where the Lab 2 model abstains (design 5.3, A1), so the
+  # evaluation set is drawn from exactly that slice of the hold-out.
+  holdout_from: "2018-01-01"
+  tau: 0.6
+  per_category: 6
+  # Same experiment as the Lab 2 runs, so the two baselines sit side by side.
+  experiment: newsflow-category-router
+
+# --- cost ------------------------------------------------------------------------
+# A local model has no bill, so its cost is the energy it draws, measured from the
+# GPU's own power sensor during the run. The API line is what the same measured
+# tokens would cost at a Flash-class list price — the rejected alternative of 7.1,
+# priced with this system's own numbers rather than with an assumption.
+cost:
+  electricity_usd_per_kwh: 0.104   # 4.32 UAH/kWh household tariff at 41.5 UAH/USD
+  api_reference_name: gemini-2.5-flash
+  api_usd_per_mtok_in: 0.30
+  api_usd_per_mtok_out: 2.50
+  monthly_calls: 24000             # design 6.7: the abstained 40% of 60,000 articles
+  monthly_budget_usd: 100          # design 4.2 / M13

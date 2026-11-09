@@ -1,5 +1,6 @@
 # newsflow - KSE MLOps course project
-# Lab 1 needs only `setup` and `lint`; Lab 2 adds the stack, the data and the model.
+# Lab 1 needs only `setup` and `lint`; Lab 2 adds the stack, the data and the model;
+# Lab 3 adds the LLM assist and the retrieval index it answers from.
 
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
@@ -18,6 +19,7 @@ AIRFLOW := $(COMPOSE) exec -T airflow-scheduler airflow
         data data-push data-pull \
         backfill ingest rerun bad-batch counts \
         train reproduce feast-demo report \
+        llm-serve index evalset llm-eval llm-sweep llm-report \
         test
 
 help: ## Show the available targets
@@ -123,3 +125,29 @@ feast-demo: ## Point-in-time retrieval: an entity timestamp between two feature 
 
 report: ## Regenerate the results tables in the README from the tracking server
 	uv run python scripts/report_results.py --write
+
+# ------------------------------------------------------------------ LLM (Lab 3) ---
+# Everything below reads conf/llm.yaml. `uv run --extra llm` adds the embedding model
+# and the OpenAI-compatible client to the environment; vLLM runs in its own.
+LLM := uv run --extra llm python -m newsflow.llm
+
+llm-serve: ## Start vLLM (OpenAI-compatible) from conf/llm.yaml; foreground, needs an NVIDIA GPU
+	$(LLM).serve
+
+index: ## Rebuild the retrieval index (guide + precedents → pgvector) and print the document count
+	$(LLM).index
+
+evalset: ## Rebuild eval/llm_evalset.jsonl from the champion's abstained hold-out slice
+	$(LLM).evalset
+
+# make llm-eval MODE=rag   (or zeroshot, or champion)
+MODE ?= rag
+
+llm-eval: ## Evaluate one mode over the evaluation set and log a run: make llm-eval MODE=rag
+	$(LLM).evaluate --mode $(MODE)
+
+llm-sweep: ## The references, then chunk_size 64/128/256 — one tracked run per value
+	$(LLM).sweep
+
+llm-report: ## Regenerate the Lab 3 tables in the README and design 7.2 from MLflow
+	uv run --extra llm python scripts/report_llm.py --write

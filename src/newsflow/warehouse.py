@@ -17,6 +17,7 @@ from datetime import date
 from typing import Any
 
 import psycopg2
+import psycopg2.errors
 import psycopg2.extras
 
 from newsflow.config import DSN, SQL_DIR
@@ -60,6 +61,90 @@ def fetch_dicts(sql: str, params: Sequence[Any] | dict[str, Any] | None = None) 
     with connect() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(sql, params)
         return [dict(row) for row in cur.fetchall()]
+
+
+# ------------------------------------------------------------------ rag (Lab 3) ---
+
+
+def _vector(values: Sequence[float]) -> str:
+    return "[" + ",".join(f"{v:.7f}" for v in values) + "]"
+
+
+def replace_index(dim: int, rows: Sequence[dict[str, Any]], meta: dict[str, Any]) -> None:
+    """Rebuild rag.chunks from scratch and record what it was built from, atomically.
+
+    Dropped and recreated rather than truncated because the vector width follows the
+    embedding model. One transaction: a reader sees the old index or the new one with
+    its matching meta row, never a half-built table under a new version.
+    """
+    script = (SQL_DIR / "002_rag.sql").read_text(encoding="utf-8")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(script)
+        cur.execute("DROP TABLE IF EXISTS rag.chunks")
+        cur.execute(
+            f"""
+            CREATE TABLE rag.chunks (
+                chunk_id  text PRIMARY KEY,
+                doc_id    text NOT NULL,
+                source    text NOT NULL CHECK (source IN ('guide', 'precedent')),
+                category  text NOT NULL,
+                text      text NOT NULL,
+                embedding vector({int(dim)}) NOT NULL
+            )
+            """
+        )
+        psycopg2.extras.execute_values(
+            cur,
+            "INSERT INTO rag.chunks (chunk_id, doc_id, source, category, text, embedding) "
+            "VALUES %s",
+            [
+                (
+                    r["chunk_id"],
+                    r["doc_id"],
+                    r["source"],
+                    r["category"],
+                    r["text"],
+                    _vector(r["embedding"]),
+                )
+                for r in rows
+            ],
+            template="(%s, %s, %s, %s, %s, %s::vector)",
+            page_size=500,
+        )
+        cur.execute("DELETE FROM rag.index_meta")
+        columns = ", ".join(meta)
+        cur.execute(
+            f"INSERT INTO rag.index_meta ({columns}) VALUES ({', '.join(['%s'] * len(meta))})",
+            list(meta.values()),
+        )
+
+
+def index_meta() -> dict[str, Any] | None:
+    try:
+        rows = fetch_dicts("SELECT * FROM rag.index_meta")
+    except psycopg2.errors.UndefinedTable:
+        return None
+    return rows[0] if rows else None
+
+
+def nearest(embedding: Sequence[float], source: str, k: int) -> list[dict[str, Any]]:
+    """Exact cosine nearest neighbours within one source, closest first.
+
+    No ANN index: at a few thousand rows a sequential scan takes milliseconds and is
+    exact, so the evaluated ranking and the served ranking are the same ranking. An
+    HNSW index is the change to make when the corpus grows past ~100k rows.
+    """
+    return fetch_dicts(
+        """
+        SELECT chunk_id, doc_id, category, text,
+               1 - (embedding <=> %(q)s::vector) AS score
+          FROM rag.chunks
+         WHERE source = %(source)s
+         ORDER BY embedding <=> %(q)s::vector, chunk_id
+         LIMIT %(k)s
+        """,
+        {"q": _vector(embedding), "source": source, "k": k},
+    )
 
 
 def replace_partition(

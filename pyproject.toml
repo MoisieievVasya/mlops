@@ -24,6 +24,12 @@ dependencies = [
 # Feast is the optional half of step 4 and drags in its own dependency tree, so it
 # is not in the default environment: `uv sync --extra feast` before `make feast-demo`.
 feast = ["feast[postgres]==0.66.0"]
+# The Lab 3 assist: a CPU embedding model (ONNX, no torch) and the OpenAI-compatible
+# client that talks to vLLM or to an API alike. vLLM itself is not a dependency of
+# this project — `make llm-serve` runs it in its own pinned tool environment.
+# fastembed 0.9.1 wants numpy>=2.3 on Python 3.14, which the numpy pin above excludes;
+# the marker keeps the resolver from solving for an interpreter nobody runs here.
+llm = ["fastembed==0.9.1; python_version < '3.14'", "openai==3.48.0"]
 
 [dependency-groups]
 dev = [

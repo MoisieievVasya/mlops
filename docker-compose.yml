@@ -82,8 +82,12 @@ services:
     entrypoint: ["/bin/sh", "/minio_init.sh"]
 
   # --- warehouse ------------------------------------------------------------------
+  # PostgreSQL 16 with the pgvector extension (Lab 3, design 6.2 "vector store"). The
+  # image is the official postgres:16 on the same Debian release plus the extension,
+  # so the Lab 2 data volume is read unchanged; the retrieval index lives beside the
+  # warehouse in schema `rag` rather than in a second database server.
   postgres:
-    image: postgres:16
+    image: pgvector/pgvector:0.8.7-pg16-trixie
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}

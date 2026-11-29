@@ -66,12 +66,21 @@ class RequestLog:
             f"VALUES ({', '.join(['%s'] * len(_COLUMNS))})"
         )
         with self._lock:
-            try:
-                with self._connection().cursor() as cur:
-                    cur.execute(sql, values)
-            except psycopg2.Error:
-                self._conn = None
-                raise
+            # One retry on a fresh connection: a warehouse restart leaves the pooled
+            # connection dead, and without the retry the first request after it was lost
+            # (measured: one row, counted by newsflow_request_log_failures_total).
+            for attempt in (1, 2):
+                try:
+                    with self._connection().cursor() as cur:
+                        cur.execute(sql, values)
+                    return
+                except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                    self._conn = None
+                    if attempt == 2:
+                        raise
+                except psycopg2.Error:
+                    self._conn = None
+                    raise
 
     def label(self, request_id: uuid.UUID, category: str) -> bool:
         """The editor's decision arrives: write it onto the prediction it refers to."""

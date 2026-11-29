@@ -97,15 +97,18 @@ def main(argv: list[str] | None = None) -> int:
         answers.append((reply.json(), row["label_category"]))
 
     rng = np.random.default_rng(seed)
-    labelled = 0
+    labelled = unlabelled = 0
     for body, label in answers:
         if rng.random() < args.label_share:
-            session.post(
+            reply = session.post(
                 f"{args.url}/label",
                 json={"request_id": body["request_id"], "label_category": label},
                 timeout=10,
-            ).raise_for_status()
-            labelled += 1
+            )
+            if reply.status_code == 200:
+                labelled += 1
+            else:  # 404: the prediction was served but never logged
+                unlabelled += 1
 
     correct = sum(body["category"] == label for body, label in answers)
     lat = sorted(latencies)
@@ -113,7 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         f"shift={args.shift}"
         + (f" fraction={args.fraction}" if args.shift != "none" else "")
         + f" seed={seed}\n"
-        f"  sent {len(batch)}  ok {len(answers)}  errors {errors}  labelled {labelled}\n"
+        f"  sent {len(batch)}  ok {len(answers)}  errors {errors}  labelled {labelled}"
+        + (f"  NOT IN THE LOG {unlabelled}" if unlabelled else "")
+        + "\n"
         f"  has_dek share {batch['dek'].notna().mean():.3f}  "
         f"abstain {statistics.fmean(b['abstain'] for b, _ in answers):.3f}  "
         f"accuracy {correct / max(len(answers), 1):.3f}\n"

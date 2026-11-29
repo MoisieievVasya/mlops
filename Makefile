@@ -22,7 +22,7 @@ AIRFLOW := $(COMPOSE) exec -T airflow-scheduler airflow
         train reproduce feast-demo report \
         llm-serve index evalset llm-eval llm-sweep llm-report \
         system-up system-down images k8s-deploy k8s-status k8s-forward k8s-unforward \
-        reference replay drift-now promote missing-model-demo agent agent-eval agent-trace \
+        reference replay drift-now promote missing-model-demo bench agent agent-eval agent-trace \
         test
 
 help: ## Show the available targets
@@ -224,3 +224,8 @@ agent-eval: ## The task set, one labelled run: make agent-eval LABEL=run1 [TEMPE
 
 agent-trace: ## Print a trace as a table: make agent-trace TRACE=eval/agent_runs/run1/t16.jsonl
 	$(SERVE) -m newsflow.agent.show $(TRACE)
+
+bench: ## Latency/throughput of both services from inside the cluster (design 7.3)
+	kubectl -n $(NS) run bench --rm -i --restart=Never --quiet --image=newsflow-monitor:$(TAG) \
+	  --overrides='{"spec":{"containers":[{"name":"bench","image":"newsflow-monitor:$(TAG)","imagePullPolicy":"Never","command":["python","-m","newsflow.serving.bench"],"envFrom":[{"secretRef":{"name":"newsflow-warehouse"}}]}]}}'
+	kubectl top pods -n $(NS)

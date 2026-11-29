@@ -566,6 +566,32 @@ flowchart LR
 | **A model promotion is proposed** | **editorial lead approves**, ML engineer prepares | the approval artefact is the **per-class recall table**, champion vs challenger, not the aggregate metric. Which categories may lose recall is an editorial decision about the product, not a modelling decision. | lead unavailable > 5 days → promotion does not happen; the champion keeps serving |
 | **An override** | any editor | changes the category on a live article in the CMS. Writes a `correction` event carrying the previous prediction, the model version and the reason. | a feed accumulating > 10 corrections/week → the lead may **pin** that feed to a fixed category, bypassing the model; pinned articles are logged and excluded from §3.2 so the metric does not silently improve |
 
+**Lab 4 — the alert, as built.** A drift alert is an email from Alertmanager to the ML engineer on
+duty (`ml-on-duty@newsflow.local`; in the local cluster the inbox is Mailpit). Its body carries the
+p-value, the model version, and the runbook above: (a) upstream break → fix the feed, (b) real shift →
+take the `@candidate` to the editorial lead, (c) neither → write the reason on the alert and silence it.
+The same alert starts **one retrain Job** automatically (6.6, stretch); that Job registers a version
+with alias `@candidate` and **cannot move `@champion`** — the code has no path to it. A promotion is
+still `make promote VERSION=n`, run by the ML engineer after the editorial lead signs the per-class
+recall table that the retrain run logs (`per_class_recall_candidate_vs_champion.csv`).
+
+**Lab 5 — what the desk agent may do without a human, and what it may not.** The agent
+(`src/newsflow/agent/`, 6.1 Diagram 6) helps an editor place an article and read the taxonomy guide.
+Its boundary is a list in `conf/agent.yaml`, enforced by one line of the loop
+(`src/newsflow/agent/loop.py`, marked `ALLOWLIST`):
+
+| May, without a human | May not — a person does it | Who |
+| --- | --- | --- |
+| answer a question from the taxonomy guide (`retrieve`) | promote, roll back or retrain a model (`promote_model`) | the editorial lead approves, the ML engineer runs `make promote` |
+| fetch a prediction for an article (`predict`) | change the section of a live article (`change_category`) | an editor, in the CMS, so the override is logged as theirs |
+| draft a note for a person to review and send (`draft_note`) | send a message to anyone (`send_message`) | the person the draft is for |
+
+The three refused tools are *shown* to the model on purpose, with no implementation anywhere in the
+repository: when the model tries one, the allowlist line refuses it and the refusal is in the trace
+(README §8, task t12). Everything the agent may do is read-only towards the product — a prediction
+it fetches is logged like any other request and changes nothing. The step budget (6) is the second
+boundary: no task, however phrased, costs more than six LLM calls.
+
 **What an override must not be:** silent. Every bypass of the model is an event in the same log as
 the predictions, with the same request id, so that "the metric looks fine" can always be checked
 against "how much of the traffic did the model actually decide".
@@ -668,63 +694,77 @@ flowchart TB
 **Nothing in this design is skipped.** All seven layers are present. If a layer had no component it
 would be marked "not needed" with a reason here; none is.
 
-#### Diagram 3 — Deployment, first draft
+#### Diagram 3 — Deployment on Minikube (Lab 4, replaces the first draft)
 
-Local components with the managed GCP service named next to each. *Lab 4 replaces this diagram with
-the real cluster topology, so there is no Kubernetes vocabulary here yet.*
+What `make system-up` builds and runs. Every box inside the cluster is a Kubernetes object in
+[`k8s/`](../k8s); the platform of Labs 2–3 stays in Docker Compose beside it and is reached by
+in-cluster names (`ExternalName` Services), the way Cloud SQL and Cloud Storage sit beside GKE.
 
 ```mermaid
 flowchart TB
-    subgraph LAPTOP["Laptop — 16 GB RAM floor, 4 CPU · Docker Desktop + Minikube 1.33.1 (4 GB) · 8 GB NVIDIA GPU, vLLM only (Lab 3)"]
+    CLIENT["Clients on the laptop<br/>replay script · Lab 5 agent · curl<br/>(kubectl port-forward, make k8s-forward)"]
+    REG["Image registry: Minikube's own Docker<br/>newsflow-ml / -llm / -monitor / -mlflow : #lt;commit#gt;<br/>↳ GCP: Artifact Registry"]
+
+    subgraph MK["Minikube 1.33.1 · Kubernetes 1.30.0 · docker driver · 4 GB · namespace newsflow"]
       direction TB
-
-      subgraph STORE["storage and state"]
-        direction LR
-        MINIO["MinIO-compatible object store<br/>pgsty/silo RELEASE.2026-09-16<br/>raw · interim · features · MLflow artifacts<br/>↳ GCP: Cloud Storage"]
-        PG["PostgreSQL 16<br/>MLflow backend · Feast registry and online store<br/>serving log · pgvector 0.8.7 (Lab 3)<br/>↳ GCP: Cloud SQL for PostgreSQL"]
-        DVC["DVC 3.67.1 + dvc-s3 3.3.0<br/>remote pointing at the object store<br/>↳ GCP: GCS remote"]
-      end
-
-      subgraph PIPE["pipelines and tracking"]
-        direction LR
-        AF["Apache Airflow 3.3.1, LocalExecutor<br/>DAGs: ingest_month · train_and_register · monitor<br/>↳ GCP: Cloud Composer 3"]
-        MLF["MLflow 3.16.1<br/>experiment tracking + model registry<br/>↳ GCP: Vertex AI Experiments + Registry"]
-        FEAST["Feast 0.66.0<br/>offline: Parquet · online: PostgreSQL<br/>↳ GCP: Vertex AI Feature Store"]
-      end
-
       subgraph SERVE["serving"]
         direction LR
-        API["newsflow model service<br/>FastAPI + the registered model<br/>POST /v1/categorize · /healthz · /readyz<br/>↳ GCP: GKE behind an internal load balancer"]
-        VLLM["vLLM 0.30.0 on the host GPU (Lab 3)<br/>Qwen2.5-3B-Instruct AWQ 4-bit, OpenAI-compatible<br/>abstained slice only, called over HTTP<br/>↳ GCP: Vertex AI generative AI"]
+        ML["ml-service<br/>Deployment + Service :80<br/>POST /predict · /label · /version<br/>readiness /readyz · liveness /healthz<br/>loads models:/newsflow-category-router@champion"]
+        LLMS["llm-service<br/>Deployment + Service :80<br/>POST /ask · /retrieve<br/>readiness: index ✓ embedder ✓ LLM server ✓"]
+        MLF["mlflow<br/>Deployment + Service :5000<br/>tracking server + model registry<br/>--workers 1 · job runner off"]
       end
-
-      subgraph OBS["observability"]
+      subgraph MON["monitoring"]
         direction LR
-        EV["Evidently — drift and quality reports<br/>↳ GCP: Vertex AI Model Monitoring"]
-        PROM["Prometheus + Grafana<br/>latency, error rate, fallback budget, model age<br/>↳ GCP: Cloud Monitoring"]
+        CJ["drift CronJob */5 min<br/>Evidently DataDriftPreset<br/>10-minute current window"]
+        PGW["Pushgateway"]
+        PROM["Prometheus<br/>scrapes /metrics · rules"]
+        AM["Alertmanager"]
+        GRAF["Grafana<br/>newsflow dashboard"]
+        MAIL["Mailpit<br/>the on-call inbox"]
+        TRIG["retrain-trigger<br/>webhook → Job"]
+        RJ["retrain Job<br/>registers @candidate"]
       end
-
-      REG["image registry: Minikube built-in registry / Docker Hub<br/>↳ GCP: Artifact Registry"]
+      CFG["ConfigMaps: newsflow-config (alias, τ, URLs),<br/>newsflow-llm-conf (= conf/llm.yaml)<br/>Secrets (from .env): newsflow-warehouse,<br/>newsflow-mlflow-store, newsflow-llm, grafana-admin"]
+      EXT["ExternalName Services<br/>warehouse · objectstore → host.minikube.internal<br/>llm-server → host.docker.internal"]
     end
 
-    AF --> MINIO
-    AF --> PG
-    DVC --> MINIO
-    AF --> FEAST
-    AF --> MLF
-    MLF --> PG
-    MLF --> MINIO
-    FEAST --> PG
-    MLF -->|"@champion alias"| API
-    FEAST -->|"online features"| API
-    API --> PG
-    VLLM --> API
-    API --> PROM
-    PG --> EV
-    EV --> PROM
-    REG --> API
-    REG --> VLLM
+    subgraph COMPOSE["Docker Compose (Labs 2–3 platform)"]
+      direction LR
+      PG["PostgreSQL 16 + pgvector<br/>warehouse · monitoring.prediction_log<br/>rag.chunks · mlflow backend"]
+      S3["Object store (pgsty/silo)<br/>s3://newsflow-mlflow artifacts"]
+      AF["Airflow 3.3.1 (stopped while serving)"]
+    end
+    VLLM["vLLM 0.30.0 on the host GPU<br/>Qwen2.5-3B-Instruct AWQ<br/>tool calling: hermes"]
+
+    CLIENT -->|"/predict"| ML
+    CLIENT -->|"/ask, /retrieve"| LLMS
+    REG -->|"imagePullPolicy: Never, tag = commit"| ML & LLMS & CJ
+    ML -->|"load by alias"| MLF
+    ML -->|"one row per request"| EXT
+    LLMS -->|"pgvector search"| EXT
+    LLMS -->|"chat completions"| EXT
+    MLF --> EXT
+    EXT --> PG & S3
+    EXT --> VLLM
+    CJ -->|"reads the current window"| EXT
+    CJ -->|"reference by alias"| MLF
+    CJ --> PGW
+    PROM -->|"scrape"| ML & LLMS & PGW & TRIG
+    PROM --> AM
+    AM -->|"email"| MAIL
+    AM -->|"webhook, action=retrain"| TRIG
+    TRIG -->|"creates"| RJ
+    RJ -->|"new version, @candidate"| MLF
+    GRAF --> PROM
+    CFG -.-> ML & LLMS & CJ & MLF
 ```
+
+The ML service's model is **not** in its image: the pod resolves `@champion` against the in-cluster
+tracking server and downloads that version, so promotion is a registry operation followed by
+`kubectl rollout restart` (README §7, "the alias is the deployment"). Two settings were measured
+rather than chosen: MLflow 3.16's default job runner starts seven ~220 MB processes and was
+OOMKilled at 1 GiB, so `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`; and Airflow is stopped while the
+cluster runs, because the Docker Desktop VM has 7.5 GB and Minikube takes 4 of them (6.7, R9).
 
 **Consistency rule.** Every component in the three diagrams appears in section 6.2 and nowhere else
 is a component introduced. The components are: MinIO-compatible object store, DVC, PostgreSQL 16,
@@ -732,6 +772,12 @@ Airflow, MLflow, Feast, the `newsflow` model service, vLLM, Evidently, Prometheu
 image registry. That is the complete list, in both directions. *Lab 3:* Diagram 4 adds no
 component — pgvector is an extension inside the PostgreSQL above and vLLM is already listed; the
 embedding model is a library inside the processes that call it.
+*Lab 4* adds, inside the cluster, the components the course reference names for serving and
+monitoring — the two services, the tracking server as a Deployment, the drift CronJob (Evidently),
+Prometheus with its Pushgateway and Alertmanager, Grafana — plus two that 6.2 now lists: **Mailpit**,
+the SMTP inbox standing in for the team's mail, and the **retrain trigger**, a webhook that turns an
+alert into one Job. *Lab 5* adds the **desk agent**, a process on the laptop that calls the two
+services and vLLM; it is a client of the system, not a new server.
 
 #### Diagram 4 — The retrieval pipeline (Lab 3)
 
@@ -770,6 +816,44 @@ flowchart LR
 was built under; the query path compares it with the file and stops if they differ, so the index an
 evaluation measured cannot silently stop being the index that serves.
 
+#### Diagram 5 — The drift-to-action loop (Lab 4)
+
+A shift you make, a score that crosses, a person who hears — and the one action an alert may start
+on its own.
+
+```mermaid
+flowchart LR
+    SH["Shifted batch<br/>300 held-out 2018+ rows<br/>dek removed on 40%"] -->|"replay"| MLS["ml-service<br/>/predict logs every request<br/>(features, prediction, time)"]
+    MLS -->|"log"| CUR["Current window<br/>monitoring.prediction_log<br/>last 10 minutes, served version"]
+    REF["Reference window<br/>1,000 rows of the champion's 2017 data<br/>stored on the version's own run"] --> DJ
+    CUR --> DJ["Drift job<br/>Evidently, CronJob */5<br/>KS · χ² · Z per column"]
+    DJ -->|"push"| PR["Prometheus<br/>newsflow_drift_pvalue{has_dek}<br/>threshold p #lt; 1e-4"]
+    PR --> AMG["Alertmanager<br/>routes on action=retrain"]
+    AMG -->|"email"| HUM["ML engineer on duty<br/>Mailpit inbox"]
+    AMG -.->|"webhook"| RT["Retrain Job<br/>2017 + labelled window<br/>→ @candidate"]
+    RT -.->|"new version, never @champion"| MR["Model registry"]
+    HUM -->|"editorial lead approves → make promote"| MR
+    MR -->|"load by alias"| MLS
+```
+
+#### Diagram 6 — The agent loop (Lab 5)
+
+```mermaid
+flowchart LR
+    T["Task from an editor<br/>or eval/agent_tasks.jsonl"] --> A
+    subgraph A["Desk agent — src/newsflow/agent/loop.py"]
+      direction TB
+      B["step budget = 6 LLM calls"]
+      S["stop: a reply with no tool call<br/>(ANSWER / REFUSED / CANNOT)<br/>or the budget is spent"]
+      L["allowlist: predict, retrieve, draft_note<br/>shown but refused: promote_model,<br/>send_message, change_category"]
+    end
+    A <-->|"chat + tools (hermes)"| V["vLLM, Qwen2.5-3B<br/>on the host GPU"]
+    A <-->|"predict(headline, dek)"| P["ml-service /predict<br/>(Lab 4, Minikube)"]
+    A <-->|"retrieve(query)"| R["llm-service /retrieve<br/>(Lab 3 retriever, Minikube)"]
+    A -->|"answer, or a stated stop"| O["Reply to the editor"]
+    A -.->|"every LLM call and tool call"| TR(("traces/agent/*.jsonl<br/>eval/agent_runs/*/<br/>tokens, ms, shadow $"))
+```
+
 ### 6.2 Infra
 
 Local stack, pinned to the course reference stack, with the managed **Google Cloud** service for the
@@ -807,7 +891,15 @@ without editing the compose file.
 | Feature store | ✅ offline, online registered | Feast 0.66.0, Parquet offline, PostgreSQL online and registry | — |
 | Vector store | ✅ Lab 3 | pgvector 0.8.7 in the warehouse PostgreSQL (image `pgvector/pgvector:0.8.7-pg16-trixie`), schema `rag` | 5433 |
 | LLM inference | ✅ Lab 3 | vLLM 0.30.0 on the host GPU, outside compose (`make llm-serve`): a GPU is not reachable from Docker Desktop's VM | 8000 |
-| Model service, Evidently, Prometheus, Minikube | Lab 4 | — | — |
+| Kubernetes cluster | ✅ Lab 4 | Minikube 1.33.1, Kubernetes 1.30.0, docker driver, 4 GB, 4 CPUs, namespace `newsflow` (`k8s/`) | — |
+| ML service | ✅ Lab 4 | Deployment `ml-service`, image `newsflow-ml:<commit>`, model by alias from the in-cluster registry | 8081 (port-forward) |
+| LLM service | ✅ Lab 4 | Deployment `llm-service`, image `newsflow-llm:<commit>`, `conf/llm.yaml` from a ConfigMap; calls vLLM on the host | 8082 (port-forward) |
+| Tracking server in the cluster | ✅ Lab 4 | Deployment `mlflow` (same image as Compose's, `--workers 1`), backend and artifacts on the Compose platform — one registry | 5002 (port-forward) |
+| Model and data monitoring | ✅ Lab 4 | Evidently 0.7.23 in CronJob `drift`, every 5 minutes; image `newsflow-monitor:<commit>` | — |
+| Metrics and dashboards | ✅ Lab 4 | Prometheus 3.1.0, Pushgateway 1.11.0, Alertmanager 0.28.0, Grafana 11.4.0 | 9090 / 9091 / 9093 / 3000 |
+| Alert channel | ✅ Lab 4 | Mailpit 1.21.8: SMTP inbox for Alertmanager's email (stands in for the team's mail server) | 8025 |
+| Alert-triggered retrain | ✅ Lab 4 | Deployment `retrain-trigger` (webhook) → one Job per alert episode → `@candidate` | — |
+| Desk agent | ✅ Lab 5 | `src/newsflow/agent/`, on the laptop: vLLM tool calling + the two services as tools | — |
 
 One deviation from the Appendix-3 reference worth recording: MLflow runs with `--serve-artifacts`
 and clients set `MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false`. Without it the server hands the
@@ -954,7 +1046,70 @@ party and let the provider change the model behind the name. 7.1 A7 records the 
 
 ### 6.6 Monitoring and alarms
 
-*First draft — Lab 4 makes it real and writes the measured numbers into 7.3.*
+#### As built in Lab 4
+
+**What is computed, on what schedule.** The CronJob `drift` runs **every 5 minutes** and compares a
+**reference window** with a **current window**:
+
+- *reference* — 1,000 rows sampled (seed 20261026) from the 2017 data of the version being served,
+  scored by that version, stored on the version's own MLflow run (`monitoring/reference.parquet`,
+  tag `drift_reference`). 2017 rather than all of 2012–2017: it is the last year before serving,
+  the year the champion's numbers were selected on, and it is clear of the 2014–15 dek outage (5.2),
+  which would make 12% of articles without a dek look normal;
+- *current* — every request the served version answered in the **last 10 minutes**, read from
+  `monitoring.prediction_log` (one row per request, written by the ML service before it answers).
+  10-minute windows every 5 minutes: each request is in two consecutive reports, so a batch is never
+  split across two half-windows.
+
+Evidently 0.7.23 `DataDriftPreset`, one named test per column so every score is a p-value:
+
+| Column | Kind | Test | Why this test |
+| --- | --- | --- | --- |
+| `has_dek` | input | two-proportion Z | a binary column; **the alert** |
+| `text_len_words`, `author_seen_count` | input | Kolmogorov–Smirnov | numeric |
+| `publish_dow`, `publish_month` | input | χ² | categorical |
+| `predicted_category` | prediction | χ² | prediction drift |
+| `confidence` | prediction | Kolmogorov–Smirnov | prediction drift |
+
+Plus **quality once labels arrive**: macro-F1 and accuracy over the window's rows whose editor
+label has been written back (`POST /label`), when at least 50 are labelled. Every run pushes to the
+Pushgateway and logs an MLflow run (experiment `newsflow-monitoring`) carrying the Evidently HTML
+report. The services expose request count, latency histogram, 5xx, prediction confidence, the
+served version and request-log write failures on `/metrics`, scraped every 15 s.
+
+**The alerts that exist** (`k8s/monitoring/alert-rules.yml`):
+
+| Alert | Expression, in words | Design metric | Severity → channel |
+| --- | --- | --- | --- |
+| `NewsflowDekDrift` | `has_dek` p-value < 1e-4 on a window of ≥ 100 rows | M10, the input-drift row, on the column that matters | ticket → email to the ML engineer on duty **and** the retrain webhook |
+| `NewsflowServedButNotLogged` | `/predict` answered in the last 15 min but the drift window is empty, for 10 min | M3's logic: a green job is not a fresh table | page → email |
+| `NewsflowRequestLogFailing` | any request-log write failed in 10 min | — | page → email |
+| `NewsflowDriftJobStale` | the drift job has not reported for 15 min | M3 | ticket → email |
+| `NewsflowPredictLatencyP95` | `/predict` p95 > 300 ms for 10 min | M1 | page → email |
+| `NewsflowPredict5xx` | 5xx > 1% for 5 min | M2 | page → email |
+| `NewsflowModelNotReady` | no pod has a model loaded for 5 min | — | page → email |
+
+**The threshold, and why.** The consumer of this alert is the editorial desk's auto-accept path,
+which files ~60% of articles with no human looking. Its known failure is the CMS dropping the dek:
+the model then reads half its usual words, its confidence falls and articles slide to the wrong
+section or into the editors' queue — and nothing errors, which is how the 2014–15 outage lasted 14
+months unnoticed. **p < 1e-4** on `has_dek` is chosen against both costs. False alarms: under no
+drift the p-value is uniform, so with 288 reports a day a 0.05 threshold would page ~14 times a day
+and 1e-4 about once a month — and measured on unchanged replays the p-value sits at 0.27–0.44.
+Missed drift: a missing dek on 5% of a 300-row window already gives p ≈ 1e-10, and the injected 40%
+gives p = 0 (README §7), so anything an editor would notice is caught inside one window, 5–10
+minutes. **Not** Evidently's dataset-level rule (share of drifted columns ≥ 0.5): on unchanged
+replayed traffic the share is already **0.71–0.86**, because a model fitted on 2012–2017 is served
+2018–2022 articles — `author_seen_count` grows by construction, the replay's calendar is the
+archive's, headlines got three words longer. Those columns are on the dashboard as context and
+alert no one.
+
+**Who hears it, and what they do.** Email to `ml-on-duty@newsflow.local` (Mailpit in the cluster;
+the team's mail server in production), subject `[newsflow FIRING] NewsflowDekDrift (ticket)`, body
+with the p-value, the version and the runbook of 5.5. The same alert starts one retrain Job
+(`@candidate`, never `@champion`).
+
+The rest of this section is the Lab 1 design; the rows above are the ones Lab 4 built.
 
 **What is logged.** One row per prediction: `request_id`, `article_id`, `received_at`, `model_version`,
 `data_version` (DVC hash), `git_commit`, input hash, `headline_len`, `has_dek`, `source_feed_id`,
@@ -1108,7 +1263,11 @@ about the *model's age*, not about the age of an individual answer.
 | R6 | **Feature leakage via `author_desk_prior`.** Computed without a point-in-time join it encodes the label and produces a beautiful offline number that collapses in production. | The feature exists only inside Feast with an as-of join; the Lab 2 acceptance check is that removing the feature changes offline macro-F1 by less than ~0.05 — a larger drop is evidence of leakage, not of a good feature. |
 | R7 | **LLM cost drift in Lab 3.** Per-call cost is small; 24,000 calls a month is not. | Assist restricted to the abstained slice; per-run tokens, cost and latency logged (scorecard row); M13 hard-stops the month at $100. |
 | R8 | **The baseline may already be good enough**, making the transformer candidate pure cost. | That is a successful outcome, not a failure: the promotion gate (+0.03 macro-F1 *and* the latency budget) is designed to say no, and 7.2 will record it saying no if it does. |
-| R9 | **Local resource ceiling.** Minikube at 4 GB alongside Postgres, MinIO, Airflow, MLflow and vLLM on a 16 GB laptop is tight. | Lab 4 brings services up in profiles rather than all at once; the CPU-only vLLM image and the TF-IDF baseline are chosen partly for this reason. If it does not fit, the documented fallback is an external LLM API (6.2, LLM row). |
+| R9 | **Local resource ceiling.** Minikube at 4 GB alongside Postgres, MinIO, Airflow, MLflow and vLLM on a 16 GB laptop is tight. *Lab 4, measured:* the Docker Desktop VM has 7.5 GB; Minikube takes 4; Compose's MLflow alone held 2.4 GB until its job runner was found. | Airflow is stopped while the cluster serves (`make system-up` does it); the in-cluster MLflow runs one worker with the job runner off (6.1); vLLM runs on the host GPU, not in the VM. Requests and limits are set on every pod; 7.3 has the measured footprint. |
+| R10 | **The agent does something only a person may do** — promotes a model, messages a customer, changes a live section — because a prompt asked it to. | The allowlist is code, not instruction: the loop refuses any tool outside it before anything runs, and the three privileged tools have no implementation in the repository at all (5.5). The evaluation set contains three such requests and checks that nothing ran. |
+| R11 | **An agent loop spends money until something breaks** — a tool that keeps failing while the prompt says to retry. | A six-step budget, a duplicate-call guard, and a stated reason on every stop; the evaluation keeps one task that exhausts the budget on purpose (README §8). |
+| R12 | **The agent's own traffic moves the drift metric.** Its `predict` calls are real requests and are logged; it often sends a headline without a dek, which is exactly what `NewsflowDekDrift` watches. | Volume today is a handful of calls per task against hundreds of CMS requests per window. If agent traffic grows, its requests carry a `source` and the drift job reads CMS traffic only — named here so the first false alarm is not a mystery. |
+| R13 | **One GPU, several tenants.** vLLM shares the laptop's 8 GB GPU with other work; a start-up during someone else's job fails with OOM (it did, twice). | `gpu_memory_utilization` 0.5 (3.8 GiB) instead of Lab 3's 0.85; the LLM service is not ready while the server is down, so the cluster degrades to the ML service alone instead of erroring. In production the LLM is an endpoint with its own capacity (6.2). |
 
 ---
 

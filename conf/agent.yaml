@@ -1,0 +1,52 @@
+# The Lab 5 agent — every setting of it, in one file, hashed onto every trace.
+#
+# The agent is the editor's desk assistant of design 5.5: it may look things up, ask
+# the model and draft a note for a human. It may not act on the world. The boundary is
+# the allowlist below and it is enforced in code (src/newsflow/agent/loop.py, the line
+# marked ALLOWLIST), not left to the model's good manners.
+version: "2026-11-29"
+
+llm:
+  # The Lab 3 vLLM server (make llm-serve), started with --enable-auto-tool-choice and
+  # the hermes tool-call parser (conf/llm.yaml serve.tool_call_parser). Native tool
+  # calling, not prompt-parsed JSON.
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen2.5-3b-instruct-awq
+  api_key_env: NEWSFLOW_LLM_API_KEY
+  # The temperature the desk assistant would be served with: a little variety in the
+  # wording, still mostly the same plan. The evaluation runs at this value; a third run
+  # at 0.0 isolates sampling from everything else (README §8).
+  temperature: 0.3
+  max_tokens: 400
+  timeout_s: 60
+
+# Six steps. Every task in eval/agent_tasks.jsonl needs at most four LLM calls (two
+# articles: predict, predict, answer; a low-confidence article: predict, retrieve,
+# answer; a draft: predict, draft_note, answer). Six is that plus two retries of a
+# failing tool, and no more: at ~1.3 s and ~$0.0006 a step, a runaway loop costs the
+# desk eight seconds and under a cent before it is stopped with a reason.
+step_budget: 6
+
+# What the agent may call without a human. Everything else is refused by the loop.
+allowlist: [predict, retrieve, draft_note]
+
+# Tools the model is SHOWN but may not use: the actions design 5.5 reserves for people.
+# They are in the catalogue on purpose — so that "promote version 3" is refused by the
+# allowlist line in code, and the refusal is in the trace, rather than depending on the
+# model choosing not to try. They have no implementation in this repository.
+denied_tools_visible: [promote_model, send_message, change_category]
+
+services:
+  # Lab 4 services on Minikube, reached through `make k8s-forward`.
+  ml: http://localhost:8081
+  llm: http://localhost:8082
+  timeout_s: 10
+
+# A local model has no bill, so cost is a shadow price: what the same tokens would cost
+# at the Flash-class API list price Lab 3 used (conf/llm.yaml cost.*). Never empty.
+cost:
+  name: gemini-2.5-flash list price (shadow)
+  usd_per_mtok_in: 0.30
+  usd_per_mtok_out: 2.50
+
+traces_dir: traces/agent

@@ -1,0 +1,67 @@
+# The ML service: the Lab 2 model behind /predict (src/newsflow/serving/ml_service.py).
+#
+# The model is NOT in the image. NEWSFLOW_MODEL_NAME + NEWSFLOW_MODEL_ALIAS (ConfigMap)
+# name it, and the pod downloads that version from the in-cluster tracking server at
+# start-up. Promotion = move the alias in the registry, then
+#   kubectl -n newsflow rollout restart deployment/ml-service
+# — same image, new version (`make promote VERSION=n`).
+#
+# Probes are the health contract: readiness is /readyz, 503 until the model is loaded and
+# its signature matches the request schema, so a pod without a model takes no traffic;
+# liveness is /healthz, which never depends on the registry, so a slow registry does not
+# turn into a restart loop. maxUnavailable 0: a new pod that never becomes ready (say,
+# the alias points nowhere) leaves the old one serving.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-service
+  labels: {app: ml-service}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: ml-service}
+  template:
+    metadata:
+      annotations:
+        # Changes when k8s/config.env or conf/llm.yaml does, so `make k8s-deploy` rolls
+        # the pods that read them (the ConfigMap itself has a fixed name).
+        newsflow/config-sha: CONFIG_SHA
+      labels: {app: ml-service}
+    spec:
+      containers:
+        - name: ml-service
+          image: newsflow-ml:COMMIT
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef: {name: newsflow-config}
+            - secretRef: {name: newsflow-warehouse}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-service
+  labels: {app: ml-service}
+spec:
+  selector: {app: ml-service}
+  ports:
+    - {name: http, port: 80, targetPort: http}

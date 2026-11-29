@@ -1,0 +1,21 @@
+# The build context of docker/serving/Dockerfile is the repository root. Only src/,
+# conf/, sql/, prompts/ and the lock files are copied; everything else stays out so a
+# build sends kilobytes, not the 83 MB archive or the virtualenv.
+.git
+.venv
+.dvc/cache
+.dvc/tmp
+data
+docs
+eval
+dags
+feature_repo
+k8s
+tests
+scripts
+.idea
+.ruff_cache
+.pytest_cache
+**/__pycache__
+.env
+.env.*

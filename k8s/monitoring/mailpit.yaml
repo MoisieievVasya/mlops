@@ -1,0 +1,38 @@
+# The human channel: an SMTP inbox inside the cluster. Alertmanager sends real email to
+# it; the README shows the alert as received (http://localhost:8025 after
+# `make k8s-forward`). Pointing Alertmanager at the team's real mail server is a change
+# of smtp_smarthost and nothing else.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+  labels: {app: mailpit}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mailpit}
+  template:
+    metadata:
+      labels: {app: mailpit}
+    spec:
+      containers:
+        - name: mailpit
+          image: axllent/mailpit:v1.21.8
+          ports:
+            - {name: smtp, containerPort: 1025}
+            - {name: http, containerPort: 8025}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+spec:
+  selector: {app: mailpit}
+  ports:
+    - {name: smtp, port: 1025, targetPort: smtp}
+    - {name: http, port: 8025, targetPort: http}

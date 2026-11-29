@@ -25,6 +25,9 @@ repos:
         # feature_repo/feature_store.yaml is a Feast template: ${VAR} placeholders
         # are substituted at load time and are not valid YAML scalars to this hook.
         exclude: ^feature_repo/feature_store\.yaml$
+        # Kubernetes manifests (k8s/) put a Deployment and its Service in one file,
+        # separated by `---`; that is several YAML documents, and valid.
+        args: [--allow-multiple-documents]
       - id: check-toml
       - id: check-added-large-files
         # The archive is 83 MB and belongs to DVC. This hook is the backstop that

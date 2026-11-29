@@ -35,8 +35,15 @@ serve:
   host: 127.0.0.1                          # Lab 4 widens this so Minikube can reach it
   port: 8000
   max_model_len: 4096
-  gpu_memory_utilization: 0.85
+  # 0.85 in Lab 3 (the GPU was ours alone). Lab 5 shares the 8 GB GPU with other work on the
+  # laptop: 0.5 is 3.8 GiB — 1.95 GiB of weights and ~1.3 GiB of KV cache, enough for the
+  # agent (one conversation at a time, a few thousand tokens). Changes no result of Lab 3.
+  gpu_memory_utilization: 0.5
   max_num_seqs: 16
+  # Lab 5: the agent calls tools through vLLM's OpenAI-compatible tool calling. Qwen2.5
+  # emits Hermes-style <tool_call> blocks, which the `hermes` parser turns into
+  # `tool_calls` on the response. Changes nothing for the Lab 3 assist.
+  tool_call_parser: hermes
 
 # --- retrieval -------------------------------------------------------------------
 # Two corpora, one index (design 5.2, checklist item 4):

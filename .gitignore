@@ -35,3 +35,8 @@ airflow-home/
 .idea/
 .vscode/
 .DS_Store
+
+# Lab 4: port-forward PIDs
+.k8s-forward.pids
+# Lab 5: ad-hoc agent traces (`make agent`). The evaluation traces are committed under eval/agent_runs/.
+traces/

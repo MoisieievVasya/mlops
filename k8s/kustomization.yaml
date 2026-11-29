@@ -1,0 +1,60 @@
+# newsflow on Minikube — every object of the Lab 4 deployment, one kustomization.
+#
+# Applied by `make k8s-deploy` (part of `make system-up`), which renders it with
+#   kubectl kustomize --load-restrictor LoadRestrictionsNone k8s
+# and replaces the image tag placeholder COMMIT with the commit the images were built
+# from. LoadRestrictionsNone is there for one reason: the LLM service's ConfigMap is
+# generated from ../conf/llm.yaml — the same file Lab 3 evaluated — not from a copy.
+#
+# Secrets are not in this directory and never in Git: `scripts/k8s_secrets.sh` creates
+# them from .env.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: newsflow
+
+resources:
+  - namespace.yaml
+  - external.yaml
+  - mlflow.yaml
+  - ml-service.yaml
+  - llm-service.yaml
+  - monitoring/pushgateway.yaml
+  - monitoring/prometheus.yaml
+  - monitoring/alertmanager.yaml
+  - monitoring/grafana.yaml
+  - monitoring/mailpit.yaml
+  - monitoring/drift-cronjob.yaml
+  - actions/retrain-trigger.yaml
+
+generatorOptions:
+  labels:
+    app.kubernetes.io/part-of: newsflow
+
+configMapGenerator:
+  # Non-secret settings shared by the services and the jobs. Changing one changes the
+  # ConfigMap's hash suffix, which rolls the Deployments that mount it.
+  - name: newsflow-config
+    envs:
+      - config.env
+    # A fixed name: the retrain trigger creates Jobs at run time that reference it, and
+    # a hashed name would be unknown to them. `make k8s-deploy` restarts the Deployments.
+    options:
+      disableNameSuffixHash: true
+  # The Lab 3 configuration file itself, mounted into the LLM service.
+  - name: newsflow-llm-conf
+    files:
+      - llm.yaml=../conf/llm.yaml
+  - name: prometheus-config
+    files:
+      - monitoring/prometheus.yml
+      - monitoring/alert-rules.yml
+  - name: alertmanager-config
+    files:
+      - monitoring/alertmanager.yml
+  - name: grafana-provisioning
+    files:
+      - monitoring/grafana-datasources.yaml
+      - monitoring/grafana-dashboards.yaml
+  - name: grafana-dashboards
+    files:
+      - monitoring/dashboards/newsflow.json

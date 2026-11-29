@@ -1,0 +1,75 @@
+# The LLM service: the Lab 3 assist behind /ask and the retriever behind /retrieve
+# (src/newsflow/serving/llm_service.py). A thin container — generation goes over HTTP to
+# the vLLM server on the host GPU, through the `llm-server` ExternalName.
+#
+# conf/llm.yaml is mounted from a ConfigMap generated from the repository's own file
+# (kustomization.yaml), so model, prompts, top-k and the embedding model are the values
+# Lab 3 evaluated. The only cluster-specific value is the server address, applied as a
+# declared override (NEWSFLOW_LLM_OVERRIDES in config.env) and reported on /version.
+#
+# Ready = the index in the warehouse was built under this config, the embedding model
+# is loaded, and the LLM server lists the configured model.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-service
+  labels: {app: llm-service}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: llm-service}
+  template:
+    metadata:
+      annotations:
+        # Changes when k8s/config.env or conf/llm.yaml does, so `make k8s-deploy` rolls
+        # the pods that read them (the ConfigMap itself has a fixed name).
+        newsflow/config-sha: CONFIG_SHA
+      labels: {app: llm-service}
+    spec:
+      containers:
+        - name: llm-service
+          image: newsflow-llm:COMMIT
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef: {name: newsflow-config}
+            - secretRef: {name: newsflow-warehouse}
+          env:
+            # The key's NAME is in conf/llm.yaml (llm.api_key_env); its value, if an API
+            # is ever used, comes from the Secret. Empty for the local vLLM.
+            - name: NEWSFLOW_LLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: newsflow-llm, key: NEWSFLOW_LLM_API_KEY, optional: true}
+          ports:
+            - {name: http, containerPort: 8080}
+          volumeMounts:
+            - {name: llm-conf, mountPath: /app/conf/llm.yaml, subPath: llm.yaml, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {memory: 1Gi}
+      volumes:
+        - name: llm-conf
+          configMap: {name: newsflow-llm-conf}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-service
+  labels: {app: llm-service}
+spec:
+  selector: {app: llm-service}
+  ports:
+    - {name: http, port: 80, targetPort: http}

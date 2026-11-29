@@ -1,0 +1,86 @@
+# newsflow alert rules — design 6.6, made executable. Every rule names its recipient in
+# `team` and what to do in `runbook`; Alertmanager routes on `action` and `severity`.
+groups:
+  - name: newsflow-drift
+    rules:
+      # THE drift alert. The threshold is a decision, justified in the README (§7,
+      # "The threshold"): p < 1e-4 on the has_dek Z-test, over a window of >= 100 rows.
+      - alert: NewsflowDekDrift
+        expr: |
+          newsflow_drift_pvalue{column="has_dek"} < 1e-4
+          and on (model_version) newsflow_drift_window_rows >= 100
+        labels:
+          severity: ticket
+          team: ml-on-duty
+          action: retrain
+        annotations:
+          summary: >-
+            has_dek drifted: p = {{ $value | printf "%.1e" }} (threshold 1e-4),
+            model v{{ $labels.model_version }}
+          description: >-
+            The share of articles arriving with a dek no longer matches the reference
+            window (the champion's 2017 data). The dek is half of what the model reads;
+            the last time the CMS dropped it (2014-05 to 2015-06) nobody noticed for 14
+            months. A retrain candidate has been started automatically; it will NOT be
+            promoted without the editorial lead's approval (design 5.5).
+          runbook: >-
+            Triage within 1 business day (design 5.5). Open the Grafana board
+            (newsflow / drift), check newsflow_drift_has_dek_share. (a) Upstream break:
+            the CMS stopped sending deks -> fix the feed, do not retrain. (b) Real change
+            in how articles are written -> compare the @candidate version's per-class
+            recall with the champion's and take it to the editorial lead. (c) Neither
+            -> write the reason on the alert and silence it.
+
+      # A green job is not a fresh table: the service answered /predict but the window
+      # the drift job read was empty — the log is not being written, or not read.
+      - alert: NewsflowServedButNotLogged
+        expr: |
+          sum(increase(newsflow_http_requests_total{service="ml",endpoint="/predict",status="200"}[15m])) > 0
+          and on () max(newsflow_drift_window_rows) == 0
+        for: 10m
+        labels: {severity: page, team: ml-on-duty}
+        annotations:
+          summary: The ML service is answering but the drift job's current window is empty.
+          runbook: Check newsflow_request_log_failures_total and monitoring.prediction_log.
+
+      - alert: NewsflowRequestLogFailing
+        expr: increase(newsflow_request_log_failures_total[10m]) > 0
+        labels: {severity: page, team: ml-on-duty}
+        annotations:
+          summary: Predictions are being served without being logged.
+
+      - alert: NewsflowDriftJobStale
+        expr: time() - max(newsflow_drift_last_run_timestamp_seconds) > 900
+        for: 5m
+        labels: {severity: ticket, team: ml-on-duty}
+        annotations:
+          summary: The drift job has not reported for more than 15 minutes.
+          runbook: kubectl -n newsflow get cronjob,jobs -l app=drift; kubectl logs job/<last>.
+
+  - name: newsflow-service
+    rules:
+      # M1 of design 6.6.
+      - alert: NewsflowPredictLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(newsflow_http_request_duration_seconds_bucket{service="ml",endpoint="/predict"}[10m]))
+          ) > 0.3
+        for: 10m
+        labels: {severity: page, team: ml-on-duty}
+        annotations:
+          summary: "/predict p95 above 300 ms for 10 minutes ({{ $value | humanizeDuration }})"
+      # M2 of design 6.6.
+      - alert: NewsflowPredict5xx
+        expr: |
+          sum(rate(newsflow_http_requests_total{service="ml",endpoint="/predict",status=~"5.."}[5m]))
+          / sum(rate(newsflow_http_requests_total{service="ml",endpoint="/predict"}[5m])) > 0.01
+        for: 5m
+        labels: {severity: page, team: ml-on-duty}
+        annotations:
+          summary: More than 1% of /predict requests fail.
+      - alert: NewsflowModelNotReady
+        expr: max(newsflow_model_ready) == 0 or absent(up{job="ml-service"} == 1)
+        for: 5m
+        labels: {severity: page, team: ml-on-duty}
+        annotations:
+          summary: No ML service pod has a model loaded.

@@ -1,0 +1,34 @@
+# The three things the cluster uses but does not run, named once.
+#
+# The data platform of Labs 2-3 — the warehouse PostgreSQL (with pgvector and the MLflow
+# backend database) and the S3-compatible object store — runs in Docker Compose next to
+# Minikube, the way a managed Cloud SQL and Cloud Storage would sit next to GKE (design
+# 6.2). The LLM server runs on the host GPU (design 6.7: Minikube and vLLM do not share
+# a laptop's memory). Pods address all three by these in-cluster names; moving one to a
+# managed service is a change of `externalName` here and of nothing else.
+#
+#   host.minikube.internal  the Docker host Minikube runs on: Compose's published ports
+#   host.docker.internal    the laptop itself (Docker Desktop): vLLM on :8000
+apiVersion: v1
+kind: Service
+metadata:
+  name: warehouse
+spec:
+  type: ExternalName
+  externalName: host.minikube.internal
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: objectstore
+spec:
+  type: ExternalName
+  externalName: host.minikube.internal
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-server
+spec:
+  type: ExternalName
+  externalName: host.docker.internal

@@ -1,0 +1,36 @@
+# The scheduled drift job (src/newsflow/monitoring/drift.py): every 5 minutes, the
+# request log's last 10 minutes against the served version's reference window, pushed
+# to the Pushgateway and logged to MLflow (experiment newsflow-monitoring) with the
+# Evidently HTML report. 10-minute windows every 5 minutes: every request is in two
+# consecutive reports, so a shifted batch is never split across two half-windows.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: drift
+  labels: {app: drift}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      template:
+        metadata:
+          labels: {app: drift}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: drift
+              image: newsflow-monitor:COMMIT
+              imagePullPolicy: Never
+              command: ["python", "-m", "newsflow.monitoring.drift"]
+              envFrom:
+                - configMapRef: {name: newsflow-config}
+                - secretRef: {name: newsflow-warehouse}
+              resources:
+                requests: {cpu: 200m, memory: 384Mi}
+                limits: {memory: 1Gi}

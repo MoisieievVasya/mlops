@@ -30,6 +30,10 @@ feast = ["feast[postgres]==0.66.0"]
 # fastembed 0.9.1 wants numpy>=2.3 on Python 3.14, which the numpy pin above excludes;
 # the marker keeps the resolver from solving for an interpreter nobody runs here.
 llm = ["fastembed==0.9.1; python_version < '3.14'", "openai==3.48.0"]
+# Lab 4: the two HTTP services (ML and LLM) and their /metrics for Prometheus.
+serve = ["fastapi==0.162.0", "prometheus-client==0.24.1", "uvicorn==0.54.0"]
+# Lab 4: the drift job — Evidently's DataDriftPreset over the request log.
+monitor = ["evidently==0.7.23"]
 
 [dependency-groups]
 dev = [

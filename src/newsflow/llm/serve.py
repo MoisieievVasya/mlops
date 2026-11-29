@@ -34,6 +34,11 @@ def command(cfg: dict) -> list[str]:
     target = urlparse(llm["base_url"])
     if target.port != serve["port"]:
         raise SystemExit(f"llm.base_url port {target.port} != serve.port {serve['port']}")
+    tools = (
+        ["--enable-auto-tool-choice", "--tool-call-parser", serve["tool_call_parser"]]
+        if serve.get("tool_call_parser")
+        else []
+    )
     return [
         "uvx",
         "--python",
@@ -58,6 +63,7 @@ def command(cfg: dict) -> list[str]:
         "--enable-prompt-tokens-details",
         "--seed",
         str(llm["seed"]),
+        *tools,
     ]
 
 

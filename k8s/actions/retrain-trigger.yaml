@@ -1,0 +1,74 @@
+# The stretch goal: Alertmanager → this webhook → one Kubernetes Job per alert episode
+# that retrains on the current window and registers a @candidate (never @champion).
+# src/newsflow/monitoring/trigger.py and retrain.py.
+#
+# Its ServiceAccount may create and read Jobs in this namespace and do nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: retrain-trigger
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: retrain-trigger
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: retrain-trigger
+subjects:
+  - kind: ServiceAccount
+    name: retrain-trigger
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: retrain-trigger
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retrain-trigger
+  labels: {app: retrain-trigger}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: retrain-trigger}
+  template:
+    metadata:
+      annotations:
+        # Changes when k8s/config.env or conf/llm.yaml does, so `make k8s-deploy` rolls
+        # the pods that read them (the ConfigMap itself has a fixed name).
+        newsflow/config-sha: CONFIG_SHA
+      labels: {app: retrain-trigger}
+    spec:
+      serviceAccountName: retrain-trigger
+      containers:
+        - name: retrain-trigger
+          image: newsflow-monitor:COMMIT
+          imagePullPolicy: Never
+          command: ["uvicorn", "newsflow.monitoring.trigger:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+          env:
+            - {name: NEWSFLOW_RETRAIN_IMAGE, value: "newsflow-monitor:COMMIT"}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: retrain-trigger
+spec:
+  selector: {app: retrain-trigger}
+  ports:
+    - {name: http, port: 80, targetPort: http}

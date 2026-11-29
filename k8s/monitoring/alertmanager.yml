@@ -1,0 +1,34 @@
+# Alertmanager — who hears what (design 5.5 / 6.6).
+#
+# Every alert goes to the ML engineer on duty by email (Mailpit is the in-cluster SMTP
+# inbox standing in for the team's mail server; open it with `make k8s-forward` at
+# http://localhost:8025). Alerts labelled action="retrain" ALSO go to the retrain
+# trigger, which starts one retrain Job per alert episode — the human is told either way.
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: newsflow-alerts@newsflow.local
+  smtp_require_tls: false
+
+route:
+  receiver: ml-on-duty-email
+  group_by: [alertname, model_version]
+  group_wait: 10s
+  group_interval: 2m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['action="retrain"']
+      receiver: retrain-trigger
+      continue: true
+    - receiver: ml-on-duty-email
+
+receivers:
+  - name: ml-on-duty-email
+    email_configs:
+      - to: ml-on-duty@newsflow.local
+        send_resolved: true
+        headers:
+          Subject: '[newsflow {{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+  - name: retrain-trigger
+    webhook_configs:
+      - url: http://retrain-trigger/alertmanager
+        send_resolved: false

@@ -1,6 +1,7 @@
 # newsflow - KSE MLOps course project
 # Lab 1 needs only `setup` and `lint`; Lab 2 adds the stack, the data and the model;
 # Lab 3 adds the LLM assist and the retrieval index it answers from.
+# Lab 4 serves both on Minikube with monitoring; Lab 5 adds the agent.
 
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
@@ -20,6 +21,8 @@ AIRFLOW := $(COMPOSE) exec -T airflow-scheduler airflow
         backfill ingest rerun bad-batch counts \
         train reproduce feast-demo report \
         llm-serve index evalset llm-eval llm-sweep llm-report \
+        system-up system-down images k8s-deploy k8s-status k8s-forward k8s-unforward \
+        reference replay drift-now promote missing-model-demo agent agent-eval agent-trace \
         test
 
 help: ## Show the available targets
@@ -151,3 +154,73 @@ llm-sweep: ## The references, then chunk_size 64/128/256 — one tracked run per
 
 llm-report: ## Regenerate the Lab 3 tables in the README and design 7.2 from MLflow
 	uv run --extra llm python scripts/report_llm.py --write
+
+# ------------------------------------------------------------- Minikube (Lab 4) ---
+# `make system-up` is the one command: data platform, bootstrap of whatever is
+# missing, cluster, images tagged with the commit, deployment, smoke request.
+NS    := newsflow
+TAG    = $(shell ./scripts/image_tag.sh)
+SERVE := uv run --extra serve --extra monitor --extra llm python
+
+system-up: ## ONE COMMAND: platform + cluster + images + deploy + smoke /predict (Lab 4)
+	./scripts/system_up.sh
+
+system-down: ## Stop the port-forwards and Minikube (the Compose volumes are kept)
+	-./scripts/k8s_forward.sh stop
+	minikube stop
+
+images: ## Build the four images inside Minikube's Docker, tagged with the commit
+	eval "$$(minikube docker-env)" && export DOCKER_BUILDKIT=1 && \
+	for t in ml llm monitor; do \
+	  docker build --target $$t --build-arg GIT_COMMIT=$(TAG) -t newsflow-$$t:$(TAG) -f docker/serving/Dockerfile . || exit 1; \
+	done && docker build -t newsflow-mlflow:$(TAG) docker/mlflow
+	@echo "built with tag $(TAG)"
+
+k8s-deploy: ## Apply Secrets + the kustomization with the current tag (no rebuild)
+	./scripts/k8s_secrets.sh
+	kubectl kustomize --load-restrictor LoadRestrictionsNone k8s \
+	  | sed -e "s/:COMMIT\b/:$(TAG)/g" -e "s/CONFIG_SHA/$$(cat k8s/config.env conf/llm.yaml | sha256sum | cut -c1-12)/g" \
+	  | kubectl apply -f -
+
+k8s-status: ## Pods, Services, the CronJob and its Jobs in the newsflow namespace
+	kubectl -n $(NS) get pods,svc,cronjob,jobs
+
+k8s-forward: ## Port-forward the services to localhost (8081 ML, 8082 LLM, 3000 Grafana, ...)
+	./scripts/k8s_forward.sh start
+
+k8s-unforward: ## Stop the port-forwards
+	./scripts/k8s_forward.sh stop
+
+reference: ## Build the drift reference window for a version: make reference VERSION=champion
+	$(SERVE) -m newsflow.monitoring.reference --version $(VERSION)
+
+# make replay N=300                                  baseline window
+# make replay N=300 SHIFT=dek_outage FRACTION=0.4    the injected shift
+N        ?= 300
+SHIFT    ?= none
+FRACTION ?= 0.4
+replay: ## Send held-out rows through /predict (needs k8s-forward): make replay SHIFT=dek_outage
+	$(SERVE) -m newsflow.monitoring.replay --url http://localhost:8081 --n $(N) --shift $(SHIFT) --fraction $(FRACTION)
+
+drift-now: ## Run the drift CronJob once, now, and print its log
+	./scripts/drift_now.sh
+
+promote: ## Move @champion to VERSION and restart the ML service, no rebuild: make promote VERSION=3
+	./scripts/promote.sh $(VERSION)
+
+missing-model-demo: ## Point the ML service at an alias that does not exist; it never gets ready
+	./scripts/missing_model_demo.sh
+
+# ------------------------------------------------------------------ agent (Lab 5) ---
+# Needs `make llm-serve` (vLLM with tool calling) and `make k8s-forward` (the two tools).
+# make agent Q="Which section is 'Lakers beat the Celtics' for?"   [FAULT=predict]
+Q     ?= Which section does "Lakers Beat The Celtics In Overtime" belong in?
+LABEL ?= run1
+agent: ## Run the agent on one task and print its trace: make agent Q="..."
+	$(SERVE) -m newsflow.agent.cli "$(Q)" $(if $(FAULT),--fault $(FAULT),)
+
+agent-eval: ## The task set, one labelled run: make agent-eval LABEL=run1 [TEMPERATURE=0.0]
+	$(SERVE) -m newsflow.agent.evaluate --label $(LABEL) $(if $(TEMPERATURE),--temperature $(TEMPERATURE),)
+
+agent-trace: ## Print a trace as a table: make agent-trace TRACE=eval/agent_runs/run1/t16.jsonl
+	$(SERVE) -m newsflow.agent.show $(TRACE)

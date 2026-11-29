@@ -38,7 +38,10 @@ done_step
 
 # --- 2 ---------------------------------------------------------------------------------
 step platform
-docker compose up -d --wait postgres minio minio-init mlflow
+docker compose up -d --wait postgres minio mlflow
+# The bucket job runs once and exits; `up --wait` sometimes reports an exited one-shot
+# container as a failure, so it is run, not waited for. Creating a bucket twice is a no-op.
+docker compose run --rm minio-init >/dev/null
 done_step
 
 # --- 3 ---------------------------------------------------------------------------------

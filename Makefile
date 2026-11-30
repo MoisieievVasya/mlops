@@ -22,7 +22,7 @@ AIRFLOW := $(COMPOSE) exec -T airflow-scheduler airflow
         train reproduce feast-demo report \
         llm-serve index evalset llm-eval llm-sweep llm-report \
         system-up system-down images k8s-deploy k8s-status k8s-forward k8s-unforward \
-        reference replay drift-now promote missing-model-demo bench agent agent-eval agent-trace \
+        reference replay drift-now promote missing-model-demo drift-demo bench agent agent-eval agent-trace \
         test
 
 help: ## Show the available targets
@@ -229,3 +229,6 @@ bench: ## Latency/throughput of both services from inside the cluster (design 7.
 	kubectl -n $(NS) run bench --rm -i --restart=Never --quiet --image=newsflow-monitor:$(TAG) \
 	  --overrides='{"spec":{"containers":[{"name":"bench","image":"newsflow-monitor:$(TAG)","imagePullPolicy":"Never","command":["python","-m","newsflow.serving.bench"],"envFrom":[{"secretRef":{"name":"newsflow-warehouse"}}]}]}}'
 	kubectl top pods -n $(NS)
+
+drift-demo: ## The whole Lab 4 demonstration, unattended (~25 min); outputs in docs/evidence/
+	./scripts/drift_demo.sh

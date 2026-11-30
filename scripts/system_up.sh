@@ -50,10 +50,13 @@ q() { docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "${2:-newsflow
 rows=$(q "SELECT count(*) FROM features.article_features")
 if [[ -z "$rows" || "$rows" == "0" ]]; then
   echo "warehouse empty: running the Lab 2 pipeline (first run on this machine only)"
-  docker compose up -d --wait
+  # Not a bare `up --wait`: it reports the exited one-shot bucket job as a failure on a
+  # fresh project (found by running this from an empty machine). Readiness is the DAG
+  # being parsed, checked below.
+  docker compose up -d airflow-apiserver airflow-scheduler airflow-dag-processor
   ./scripts/fetch_raw.sh
   # A fresh Airflow knows no DAG until the dag-processor has parsed the folder.
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 120); do
     docker compose exec -T airflow-scheduler airflow dags details ingest_month >/dev/null 2>&1 && break
     sleep 5
   done

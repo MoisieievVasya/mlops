@@ -52,6 +52,11 @@ if [[ -z "$rows" || "$rows" == "0" ]]; then
   echo "warehouse empty: running the Lab 2 pipeline (first run on this machine only)"
   docker compose up -d --wait
   ./scripts/fetch_raw.sh
+  # A fresh Airflow knows no DAG until the dag-processor has parsed the folder.
+  for _ in $(seq 1 60); do
+    docker compose exec -T airflow-scheduler airflow dags details ingest_month >/dev/null 2>&1 && break
+    sleep 5
+  done
   docker compose exec -T airflow-scheduler airflow backfill create --dag-id ingest_month \
     --from-date 2012-02-01 --to-date 2022-10-01 --reprocess-behavior completed >/dev/null
   echo -n "backfill running"

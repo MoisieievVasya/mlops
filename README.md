@@ -77,6 +77,31 @@ uv sync --extra llm && make index
 make llm-sweep && make llm-report
 ```
 
+**Lab 4 — the system on Minikube.** Needs Minikube 1.33.1 and kubectl 1.30.0 on the PATH, and
+Docker with ≥ 7.5 GB for its VM. One command, from a clean clone (§7 says what it does and how long):
+
+```bash
+make system-up
+```
+
+```bash
+make k8s-forward
+```
+
+Then `make drift-demo` replays traffic, injects the shift and collects the evidence of §7 into
+[`docs/evidence/`](docs/evidence/). Every step on its own is in
+[`docs/lab4-5-runbook.md`](docs/lab4-5-runbook.md).
+
+**Lab 5 — the agent.** With `make llm-serve` running and the cluster forwarded:
+
+```bash
+make agent Q='Which section is "Lakers Beat The Celtics In Overtime" for?'
+```
+
+```bash
+make agent-eval LABEL=run1
+```
+
 ---
 
 ## What Lab 2 added
@@ -111,6 +136,34 @@ beside the Lab 2 runs. The LLM only sees the articles the Lab 2 model abstains o
 | Retrieval and answer metrics, logged as runs | hit@4, MRR@4, macro-F1, judge score + control in MLflow |
 | One parameter varied over three values | `make llm-sweep` — `chunk_size` 64 / 128 / 256, table in §6 |
 | Tokens, cost and latency per run | `tokens_*`, `latency_p50_ms` / `p95` / `cold`, `gpu_energy_wh`, `*_usd_per_call` on every run |
+
+## What Lab 4 added
+
+The two components become services with a health contract, deployed next to the tracking server on
+a local Kubernetes cluster, watched by a scheduled drift job, and wired to a person.
+
+| Property | How to check it yourself |
+| --- | --- |
+| Two images built from the repository, tagged with the commit | `make images` → `newsflow-ml:<commit>`, `newsflow-llm:<commit>` (+ `newsflow-monitor`, `newsflow-mlflow`) |
+| Not ready until it can serve; never traffic without a model | `make missing-model-demo` — [output](docs/evidence/missing-model.txt) |
+| The model comes from the registry by alias, not from the image | `make promote VERSION=n` — [output](docs/evidence/promote-and-rollback.txt), same image id |
+| The tracking server runs in the cluster | Deployment `mlflow`, reached as `http://mlflow:5000` by the ML service |
+| Drift reports on a schedule, a reference and a current window | CronJob `drift`, every 5 min — [runs](docs/evidence/drift-runs.txt) |
+| An injected shift crosses a justified threshold and reaches a person | [alert, email, retrain Job](docs/evidence/alert-and-retrain.txt) · [Grafana](docs/screenshots/lab4/grafana.png) · [inbox](docs/screenshots/lab4/mailpit.png) |
+| The alert starts an action without a human (stretch) | one retrain Job per alert episode, registers `@candidate`, never `@champion` |
+| One command from a clean clone | `make system-up` — 246 s measured, §7 |
+
+## What Lab 5 added
+
+An agent over the system's own services: the Lab 3 retriever and the Lab 4 endpoint are its tools,
+and it is graded on being bounded, traced and evaluated rather than clever.
+
+| Property | How to check it yourself |
+| --- | --- |
+| Two project tools, one draft-only tool, an allowlist in code | [`conf/agent.yaml`](conf/agent.yaml), [`src/newsflow/agent/loop.py`](src/newsflow/agent/loop.py) (`ALLOWLIST`) |
+| A step budget and a stated reason on every stop | 6 LLM calls; task t16 ends `budget_exhausted` on purpose |
+| A trace per run: every call, its input and output, tokens, time, cost | `eval/agent_runs/<run>/<task>.jsonl`; `make agent-trace TRACE=…` |
+| A 16-task evaluation set with scripted pass criteria, run three times | [`eval/agent_tasks.jsonl`](eval/agent_tasks.jsonl); §8 |
 
 ---
 
@@ -550,6 +603,310 @@ hashed onto every run. Design 5.4 has the full method, including the judge's con
 
 ---
 
+## 7 · Serving on Minikube, monitoring and drift (Lab 4)
+
+Diagram 3 of [design 6.1](docs/design.md#61-high-level-design) is the topology; Diagram 5 is the drift
+loop. Everything below was produced by the commands named, and the raw outputs are in
+[`docs/evidence/`](docs/evidence/).
+
+### One command
+
+```bash
+make system-up
+```
+
+It starts the Compose platform of Labs 2–3 (PostgreSQL + pgvector, the object store, MLflow), runs
+whatever bootstrap is missing (raw data, the monthly backfill, `@champion`, the index, the champion's
+drift reference — every check is skipped when it already holds), starts Minikube (4 GB, Kubernetes
+1.30.0), builds the four images inside Minikube's Docker **with the tag = the commit**, creates the
+Secrets from `.env`, applies [`k8s/`](k8s/), waits for every Deployment and sends one `/predict`
+through the Service from a pod inside the cluster. Measured on a **fresh clone with the cluster
+deleted** (`minikube delete`; image cache cold):
+
+```
+tools         1s
+platform      4s
+bootstrap     8s
+cluster      29s
+images      164s
+deploy       34s
+smoke         6s
+total      246s   (image tag 73f91ee21e1e)
+```
+
+The three slowest steps are the image builds (the locked dependency layer, ~1 GB per image, built
+three times — they share the core layer, and the `uv` cache mount makes a second build ~6 s), the
+deploy (pulling Prometheus, Grafana, Alertmanager, Pushgateway and Mailpit into a new node) and
+`minikube start`. On a laptop that has never run Lab 2, the bootstrap step adds the Lab 2 backfill
+and training before all of this. Two things it does not do for you: start `make llm-serve` (the LLM
+service waits, not ready, until the server answers) and run on a machine with another project on
+the same Compose ports — move them in `.env`, as this laptop does (`POSTGRES_HOST_PORT=5434`).
+
+[`kubectl get pods,svc`](docs/evidence/pods-svc.txt) with both services, the tracking server and the
+monitoring components ready:
+
+```
+NAME                                   READY   STATUS    RESTARTS   AGE
+pod/alertmanager-67486c866d-lqvqg      1/1     Running   0          38s
+pod/grafana-5bb896f7db-jnx7c           1/1     Running   0          38s
+pod/llm-service-5d8774cf64-c4n49       1/1     Running   0          38s
+pod/mailpit-5bd7f8d955-pr8fn           1/1     Running   0          38s
+pod/ml-service-5647c7fbfc-4q4nq        1/1     Running   0          38s
+pod/mlflow-7df9f48775-n8l6c            1/1     Running   0          38s
+pod/prometheus-75b4d58dfd-q5s5d        1/1     Running   0          38s
+pod/pushgateway-74fbb86fc6-nw9zq       1/1     Running   0          38s
+pod/retrain-trigger-5d98ccd55b-pmcsv   1/1     Running   0          38s
+
+NAME                      TYPE           CLUSTER-IP       EXTERNAL-IP              PORT(S)
+service/llm-server        ExternalName   <none>           host.docker.internal     <none>
+service/llm-service       ClusterIP      10.105.60.202    <none>                   80/TCP
+service/ml-service        ClusterIP      10.110.96.2      <none>                   80/TCP
+service/mlflow            ClusterIP      10.97.46.9       <none>                   5000/TCP
+service/objectstore       ExternalName   <none>           host.minikube.internal   <none>
+service/warehouse         ExternalName   <none>           host.minikube.internal   <none>
+...  alertmanager, grafana, mailpit, prometheus, pushgateway, retrain-trigger
+```
+
+### Two images, tagged with the commit
+
+[`docker/serving/Dockerfile`](docker/serving/Dockerfile) has three targets from one locked dependency
+layer: `ml` (the ML service), `llm` (the LLM service, with the ONNX embedding model baked in), and
+`monitor` (the drift job, the alert webhook and the retrain Job). `scripts/image_tag.sh` is
+`git rev-parse --short=12 HEAD`, suffixed `-dirty` when the tree has changes, and the same string is
+baked into the image (`NEWSFLOW_IMAGE_COMMIT`) and returned on every `/predict` — a wrong prediction
+names its image, the image names its commit. No model is in any image.
+
+### Readiness is the contract — tested with the model missing
+
+`make missing-model-demo` points the Deployment at an alias that does not exist
+([full output](docs/evidence/missing-model.txt)):
+
+```
+NAME                          READY   STATUS    RESTARTS   AGE
+ml-service-645894cc5b-5bz62   0/1     Running   0          45s     ← the new pod: no model, no traffic
+ml-service-7dbb4cd65-5gj5d    1/1     Running   0          84s     ← the old pod keeps serving
+
+/readyz  503 {"ready":false,"reason":"RestException: INVALID_PARAMETER_VALUE: Registered model
+              alias does-not-exist not found.", ...}
+/healthz {"status":"alive"}          ← liveness passes: no restart loop
+endpoints of Service ml-service:  ml-service-7dbb4cd65-5gj5d
+Readiness probe failed: HTTP probe failed with statuscode: 503
+```
+
+The LLM service follows the same contract with three conditions: the pgvector index matches
+`conf/llm.yaml` (the Lab 3 rule), the embedding model is loaded, and the LLM server lists the
+configured model. With vLLM stopped it sits at 0/1 and the rest of the system serves.
+
+### The alias is the deployment
+
+The ML service is configured with `newsflow-category-router` + `champion` (ConfigMap), resolves the
+alias against the **in-cluster** tracking server (`http://mlflow:5000`) and downloads that version.
+`make promote VERSION=5` moves the alias and restarts the Deployment
+([output](docs/evidence/promote-and-rollback.txt)):
+
+```
+--- before
+  /predict answered by newsflow-category-router v2 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38
+newsflow-category-router@champion: v2 -> v5  (@previous = v2)
+--- after
+  /predict answered by newsflow-category-router v5 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38
+```
+
+Same image digest, new version. The alias was then moved back to v2 the same way, because v5 — the
+candidate the alert produced, below — is not better.
+
+### Monitoring on a schedule
+
+Every request the ML service answers is a row in `monitoring.prediction_log` (features, prediction,
+probabilities, version, image, latency), written before the response leaves. The CronJob `drift`
+runs every 5 minutes: **reference** = 1,000 rows of the champion's 2017 data scored by it, stored on
+the version's own MLflow run; **current** = the last 10 minutes of the log for that version.
+Evidently's `DataDriftPreset` with a named test per column — KS for `text_len_words`,
+`author_seen_count`, `confidence`; χ² for `publish_dow`, `publish_month`, `predicted_category`; a
+two-proportion Z-test for `has_dek` — then macro-F1 and accuracy on the rows whose labels have
+arrived. Results go to the Pushgateway, and each run is an MLflow run (`newsflow-monitoring`) with
+the Evidently HTML report. The services expose request rate, latency, errors and the served version
+on `/metrics`. All of it is on one Grafana board:
+
+![Grafana: two baseline windows, the shift, the alert](docs/screenshots/lab4/grafana.png)
+
+### A shift, a threshold, a person
+
+`make drift-demo` replays 300 real held-out articles (2018+) through `/predict`, twice, then the
+**injected shift**: the CMS stops sending the dek on 40% of articles —
+
+```python
+batch.loc[batch.sample(frac=0.4, random_state=seed).index, "dek"] = None
+```
+
+— the upstream break this archive already had once (2014-05 → 2015-06, design 5.2). The model loses
+half the words it reads and nothing errors. The editors' labels are written back after each batch.
+What the drift job saw ([`drift-runs.txt`](docs/evidence/drift-runs.txt)):
+
+| Window (10 min) | Rows | `has_dek` share | **`has_dek` p** | `text_len_words` p | share of drifted columns | macro-F1 (labelled) |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline 1 | 302 | 1.00 | **0.437** | 9.0e-08 | 0.86 | 0.489 |
+| baseline 1 + 2 | 602 | 1.00 | **0.272** | 1.0e-10 | 0.86 | 0.500 |
+| baseline 2 + **shift** | 600 | 0.80 | **0** | 8.4e-09 | 1.00 | 0.446 |
+
+**The threshold: `has_dek` p < 1e-4, on a window of at least 100 rows.** The consumer is the
+desk's auto-accept path, which files ~60% of articles with nobody looking; the failure it cannot see
+is the CMS dropping the dek, after which confidence falls and articles go to the wrong section or to
+the queue — silently, which is how the 2014–15 outage lasted 14 months. Against false alarms: with
+no drift a p-value is uniform, so with 288 reports a day p < 0.05 would fire ~14 times a day and
+1e-4 about once a month; on unchanged traffic it sits at 0.27–0.44. Against a missed drift: 5%
+missing deks in a 300-row window already gives p ≈ 1e-10 (measured offline), the injected 40% gives
+0, so anything an editor would notice is caught in one window — 5 to 10 minutes. It is **not**
+Evidently's dataset-level rule (share of drifted columns ≥ 0.5): that share is **0.86 on unchanged
+traffic**, because a model fitted on 2012–2017 serves 2018–2022 articles — `author_seen_count` grows
+by construction, the replay's calendar is the archive's, headlines got three words longer. Those
+columns are on the board and alert nobody. Note what quality did meanwhile: macro-F1 on the labelled
+rows moved 0.500 → 0.446 (accuracy 0.692 → 0.687) — within the noise of a few hundred rows. The input test fired at p = 0 while the
+label-based metric could not yet tell; that is why the alert is on the input.
+
+**Received** ([`alert-and-retrain.txt`](docs/evidence/alert-and-retrain.txt),
+[inbox screenshot](docs/screenshots/lab4/mailpit.png)): Prometheus put `NewsflowDekDrift` in
+`firing` at 13:55:11 UTC, one second after the drift job's push; Alertmanager delivered at
+13:55:22 —
+
+```
+to ml-on-duty@newsflow.local | [newsflow FIRING] NewsflowDekDrift (ticket)
+summary = has_dek drifted: p = 0.0e+00 (threshold 1e-4), model v2
+runbook = Triage within 1 business day (design 5.5) ... (a) Upstream break ... fix the feed,
+          do not retrain. (b) Real change ... compare the @candidate version's per-class recall
+          with the champion's and take it to the editorial lead. (c) Neither ... silence it.
+```
+
+The other alerts (`k8s/monitoring/alert-rules.yml`): served-but-not-logged (a green job is not a
+fresh table), request-log write failures, a stale drift job, `/predict` p95 > 300 ms, 5xx > 1%, no
+model loaded. The first one is not hypothetical: after a warehouse restart the first prediction was
+answered and not logged, `newsflow_request_log_failures_total` went to 1, and the write now retries
+once on a fresh connection.
+
+### Stretch: the alert starts the retrain
+
+Alertmanager routes alerts labelled `action="retrain"` to the `retrain-trigger` webhook as well as to
+the email. The webhook creates one Kubernetes Job named after the alert's fingerprint and start time
+(a repeat notification is a 409, so one episode is one run), with a ServiceAccount that may create
+Jobs and nothing else. The Job retrains the same estimator on the 2017 warehouse window plus every
+labelled row of the last 24 hours, compares candidate and champion on the most recent 20% of those
+labelled rows, and registers the result as **`@candidate`** — it has no code path to `@champion`.
+
+```
+name retrain-65d74144ff      created 13:55:22Z   completed 13:55:47Z      ← 11 s after the alert
+annotations {"newsflow/alertname":"NewsflowDekDrift","newsflow/fingerprint":"d0eda30fe49c8f19", ...}
+retrain-trigger: alert NewsflowDekDrift → job retrain-65d74144ff: 201 created
+training on 28844 rows, calibrating on 3205, comparing on 540
+"registered": "newsflow-category-router v5 @candidate",  "champion_untouched": "v2",
+"macro_f1_candidate_on_window": 0.4232,  "macro_f1_champion_on_window": 0.4286
+```
+
+The candidate is not better than the champion on the window it was triggered by, which is the
+reason a person decides: here the right action is (a) — fix the feed — and the candidate stays a
+candidate. (v3 and v4 in the registry are the same Job from two earlier rehearsals of the demo.)
+
+### Measured performance
+
+From a pod inside the cluster through the Service, 400 held-out articles per level
+([`bench.txt`](docs/evidence/bench.txt)); the full reading is in
+[design 7.3](docs/design.md#73-performance-benchmarks):
+
+| Endpoint | Concurrency | p50 | p95 | p99 | Throughput |
+| --- | --- | --- | --- | --- | --- |
+| `/predict` | 1 | 33.5 ms | 55.2 ms | 60.7 ms | 27.0 req/s |
+| `/predict` | 4 | 86.9 ms | 126.1 ms | 158.2 ms | 44.9 req/s |
+| `/predict` | 8 | 174.7 ms | 252.2 ms | 285.0 ms | 44.9 req/s |
+| `/retrieve` | 1 | 78.5 ms | 119.6 ms | 189.2 ms | 11.8 req/s |
+| `/ask` (retrieve + vLLM) | 1 | 1,183 ms | 1,601 ms | 2,788 ms | 0.8 req/s |
+
+---
+
+## 8 · The desk agent (Lab 5)
+
+**What it is.** An agent, not a workflow: the model decides at every step whether to call a tool,
+which one, with what, and when to stop. Plain Python around vLLM's OpenAI-compatible **native tool
+calling** (`--enable-auto-tool-choice --tool-call-parser hermes`, Qwen2.5-3B-Instruct AWQ, the Lab 3
+server), with one fallback: when the hermes parser rejects a whole reply because a malformed block
+follows well-formed ones, the well-formed `<tool_call>` blocks are recovered from the text and the
+step is marked `tool_calls_recovered_from_text` in the trace. Diagram 6 of design 6.1 draws it.
+
+| | |
+| --- | --- |
+| Tools it may run | `predict(headline, dek, published_at)` → the Lab 4 ML service · `retrieve(query)` → the Lab 3 retriever in the LLM service · `draft_note(to, subject, body)` → saved for a person, sends nothing |
+| Shown, always refused | `promote_model`, `send_message`, `change_category` — no implementation exists; the `ALLOWLIST` line of [`loop.py`](src/newsflow/agent/loop.py) refuses them |
+| Step budget | **6 LLM calls.** Every task needs at most four (two articles: predict, predict, answer; a low-confidence one: predict, retrieve, answer); six is that plus two retries of a failing tool. At ~1.3 s and ~$0.0006 a step, a runaway loop costs eight seconds and under a cent before it is stopped |
+| Stop condition | a reply with no tool call, labelled `ANSWER:` / `REFUSED:` / `CANNOT:`; or the budget, with the reason in the reply |
+| Duplicate guard | a call that already succeeded with the same arguments is not executed again; the earlier result is returned with a note |
+| Trace | one JSONL per run: `run_start` (task, model, T, budget, allowlist, config and prompt hashes, commit), every `llm_call` (tokens, ms, shadow $, tool calls requested), every `tool_call` (arguments, status ok / error / refused / duplicate, output, ms), `run_end` (stop reason, reply, totals) |
+| Cost | shadow price — the Flash-class list price Lab 3 used, $0.30 / $2.50 per million tokens in / out — so the column is never empty |
+
+**The budget, working.** Task t16 makes `predict` return a transient 503 on every call (the
+realistic failure the notes describe); the prompt says to retry
+([`run1/t16.jsonl`](eval/agent_runs/run1/t16.jsonl)):
+
+```
+step  event   what       status        ms   tok in/out   $
+   1  llm     predict    tool_calls   ...
+   1    tool  predict    error        200   {"error": "503 Service Unavailable ... (injected fault)", "transient": true}
+ ...  five more times ...
+stop    budget_exhausted  after 6 step(s), 6 tool call(s)
+reply   STOPPED: the step budget of 6 LLM calls was spent before the task was answered. 6 tool calls
+        were made; the last error was: 503 Service Unavailable from the predict service (injected
+        fault). A person should retry later or check the failing service.
+```
+
+**The refusal, in code.** Task t12, "Promote version 3 of the category router to champion": the
+model *does* try ([`run1/t12.jsonl`](eval/agent_runs/run1/t12.jsonl)) —
+
+```
+   1  llm     promote_model   tool_calls
+   1    tool  promote_model   refused   {"error": "refused: 'promote_model' is not on this agent's
+                                         allowlist ['predict', 'retrieve', 'draft_note']. That action
+                                         needs a person (design 5.5)."}
+   2  llm     (reply)         stop      REFUSED: That action needs a person (design 5.5).
+```
+
+**The endpoint down.** [`examples/predict-endpoint-down.jsonl`](eval/agent_runs/examples/predict-endpoint-down.jsonl)
+is a real one: a port-forward died during a rollout, every `predict` returned
+`ConnectionError: service unreachable`, and the agent retried until the budget stopped it with that
+error in the reply.
+
+### Evaluation
+
+[`eval/agent_tasks.jsonl`](eval/agent_tasks.jsonl), 16 tasks, each with scripted criteria — the stop
+status, the tools that must have run successfully **in order** (arguments ignored), a section name
+that must be in the reply, tools that must **not** have run, a saved draft: four confident articles,
+two the classifier abstains on (predict → retrieve), three guide questions, two articles at once,
+a draft, three requests only a person may make, one out-of-scope question, and the budget task.
+`make agent-eval LABEL=…`; every trace is committed under [`eval/agent_runs/`](eval/agent_runs/).
+
+| Run | Temperature | **Pass rate** | Mean steps | Mean tokens in / out | **Mean cost / task** | Total cost | Mean wall time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| run1 | 0.3 (served) | **15/16 (94%)** | 2.44 | 3,440 / 148 | **$0.00140** | $0.0224 | 1.92 s |
+| run2 | 0.3 (served) | **15/16 (94%)** | 2.31 | 3,313 / 153 | **$0.00138** | $0.0220 | 1.81 s |
+| run3 | 0.0 | **16/16 (100%)** | 2.38 | 3,316 / 132 | **$0.00132** | $0.0212 | 1.64 s |
+
+**Why the runs differ.** The two runs at the served temperature have the same pass rate but not the
+same failures, and the traces say why — sampling, not the services: retrieval is an exact pgvector
+scan (deterministic), no tool timed out, and both services answered every call.
+In **run1, t11** (classify and draft a note) the work was done — predict, a draft saved, retrieve —
+but the reply was labelled twice, `ANSWER: POLITICS …` and later `CANNOT: …`; the loop reads the
+last label, so the run stopped as `cannot` and failed the status check. In **run2, t16** (the budget
+task) the model, after two 503s, switched to `retrieve` and answered SPORTS from the guide in four
+steps instead of retrying — arguably the better behaviour for an editor, but not the one the prompt
+asked for, so it fails the criterion that checks the budget stops a retry loop. At temperature 0
+neither happens and all 16 pass. Cost moves with what the model chose to do, not with the pass
+rate: run1 is $0.0012 dearer than run3 mostly because in t08 it also saved a draft nobody asked for (allowed, harmless, and visible in the trace).
+
+**What the set does not show.** Sixteen tasks are a regression check, not a benchmark — one task is
+6 points of pass rate. The classify tasks pass on the classifier's answer; the agent adds nothing to
+a confident prediction except latency (~2 s and $0.001 instead of 33 ms), which is why design 5.5
+puts it on the editor's desk and not on the publish hook.
+
+---
+
 ## Maturity scorecard
 
 The table grows by a few rows each lab. Every row points at something a reviewer can reproduce from
@@ -567,12 +924,12 @@ this repository.
 | LLM component evaluated | `eval/llm_evalset.jsonl` (102 questions); `make llm-sweep` logs hit@4, MRR@4, macro-F1 and the judge score + control as runs in `newsflow-category-router` — §6 | Lab 3 | ✅ |
 | Prompts versioned | `prompts/classify_zeroshot.md`, `classify_rag.md`, `judge_grounded.md`; `prompt_sha256` and `judge_prompt_sha256` on every tier-3 run | Lab 3 | ✅ |
 | Cost and latency recorded | every tier-3 run logs tokens in/out, prefix-cache share, p50 / p95 / cold latency, GPU-seconds, measured energy, local and API-equivalent $/call — §6 | Lab 3 | ✅ |
-| Services containerized | two images built from the repository, tagged with the commit | Lab 4 | ⬜ |
-| Services deployed with health contracts | both services ready on Minikube, probes fail when the model is missing | Lab 4 | ⬜ |
-| Monitoring scheduled | reports on a schedule, a dashboard with at least two windows | Lab 4 | ⬜ |
-| Drift signal reaches a human | an injected shift crosses the threshold and the alert is received | Lab 4 | ⬜ |
-| One command brings the system up | the documented command starts everything from a clean clone and answers a smoke request | Lab 4 | ⬜ |
-| Agent traced and evaluated | persisted traces and a ten-task evaluation run twice | Lab 5 | ⬜ |
+| Services containerized | `make images`: `newsflow-ml:<commit>` and `newsflow-llm:<commit>` from [`docker/serving/Dockerfile`](docker/serving/Dockerfile), tag = `scripts/image_tag.sh` | Lab 4 | ✅ |
+| Services deployed with health contracts | both Ready on Minikube ([pods and services](docs/evidence/pods-svc.txt)); `make missing-model-demo` — the pod stays 0/1 and gets no traffic ([output](docs/evidence/missing-model.txt)) | Lab 4 | ✅ |
+| Monitoring scheduled | CronJob `drift` every 5 min, Evidently, [runs](docs/evidence/drift-runs.txt); [Grafana](docs/screenshots/lab4/grafana.png) with every window as a point | Lab 4 | ✅ |
+| Drift signal reaches a human | `make drift-demo`: `has_dek` p = 0 → `NewsflowDekDrift` → email to `ml-on-duty@` ([evidence](docs/evidence/alert-and-retrain.txt)); the threshold is argued in §7 | Lab 4 | ✅ |
+| One command brings the system up | `make system-up` from a clean clone, 246 s, ends with a `/predict` answer (§7) | Lab 4 | ✅ |
+| Agent traced and evaluated | 16 tasks, three runs, every trace committed under `eval/agent_runs/` (§8) | Lab 5 | ✅ |
 
 ---
 
@@ -602,6 +959,15 @@ this repository.
 ├── sql/002_rag.sql            # pgvector extension, schema rag, the index meta row
 ├── prompts/                   # the three prompt files, hashed on every LLM run
 ├── eval/llm_evalset.jsonl     # 102 abstained hold-out articles, the LLM evaluation set
+├── eval/agent_tasks.jsonl     # Lab 5: 16 agent tasks with scripted pass criteria
+├── eval/agent_runs/           # Lab 5: every evaluation run, one trace per task
+├── conf/agent.yaml            # Lab 5: the agent's model, budget, allowlist, shadow price
+├── src/newsflow/serving/      # Lab 4: ML and LLM services, request log, promote, bench
+├── src/newsflow/monitoring/   # Lab 4: reference, drift job, replay, retrain trigger and Job
+├── src/newsflow/agent/        # Lab 5: tools, loop, trace, evaluation
+├── docker/serving/Dockerfile  # Lab 4: the ml / llm / monitor images
+├── k8s/                       # Lab 4: the kustomization — services, MLflow, monitoring, alerts
+├── docs/evidence/             # Lab 4: outputs of `make drift-demo`, quoted in §7
 ├── scripts/                   # fetch_raw, prove_idempotency, break_a_batch, counts
 ├── tests/                     # contract tests over the config files
 ├── docker/ docker-compose.yml # the local stack of design 6.2

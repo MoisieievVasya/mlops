@@ -1,0 +1,21 @@
+--- 1. point the Deployment at @does-not-exist (the 'model artifact absent' case)
+
+--- 2. pods: the new one is Running but 0/1 READY; the old one still serves
+NAME                          READY   STATUS    RESTARTS   AGE
+ml-service-5468f8cc55-pgrdh   1/1     Running   0          53s
+ml-service-5ff5b6788b-hxmhz   0/1     Running   0          45s
+
+--- 3. what the new pod's /readyz says (from inside the pod)
+503 {"ready":false,"reason":"RestException: INVALID_PARAMETER_VALUE: Registered model alias does-not-exist not found.","model":{"name":"newsflow-category-router","alias":"does-not-exist","version":null,"run_id":null,"data_version":null,"git_commit":null}}
+
+--- 4. its liveness is fine, so Kubernetes does not restart it in a loop
+{"status":"alive"}
+
+--- 5. the Service routes only to ready pods
+ml-service-5468f8cc55-pgrdh
+44s         Warning   Unhealthy   pod/ml-service-5ff5b6788b-hxmhz   Readiness probe failed: Get "http://10.244.0.207:8080/readyz": dial tcp 10.244.0.207:8080: connect: connection refused
+0s          Warning   Unhealthy   pod/ml-service-5ff5b6788b-hxmhz   Readiness probe failed: HTTP probe failed with statuscode: 503
+
+--- 6. roll back
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+deployment "ml-service" successfully rolled out

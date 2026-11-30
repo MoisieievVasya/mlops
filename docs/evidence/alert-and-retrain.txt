@@ -1,0 +1,65 @@
+== Prometheus alerts
+NewsflowDekDrift firing active since 2026-11-30T13:55:11.546312995Z | has_dek drifted: p = 0.0e+00 (threshold 1e-4), model v2
+
+== The on-call inbox (Mailpit)
+2026-11-30T13:55:22.05Z to ml-on-duty@newsflow.local | [newsflow FIRING] NewsflowDekDrift (ticket)
+
+== The email body
+1 alert for alertname=NewsflowDekDrift model_version=2
+View in Alertmanager ( http://alertmanager-67486c866d-lqvqg:9093/#/alerts?receiver=ml-on-duty-email ) *[1] Firing* *Labels*
+alertname = NewsflowDekDrift
+action = retrain
+column = has_dek
+job = newsflow_drift
+kind = input
+method = z
+model_version = 2
+severity = ticket
+team = ml-on-duty
+*Annotations*
+description = The share of articles arriving with a dek no longer matches the reference window (the champion's 2017 data). The dek is half of what the model reads; the last time the CMS dropped it (2014-05 to 2015-06) nobody noticed for 14 months. A retrain candidate has been started automatically; it will NOT be promoted without the editorial lead's approval (design 5.5).
+runbook = Triage within 1 business day (design 5.5). Open the Grafana board (newsflow / drift), check newsflow_drift_has_dek_share. (a) Upstream break: the CMS stopped sending deks -> fix the feed, do not retrain. (b) Real change in how articles are written -> compare the @candidate version's per-class recall with the champion's and take it to the editorial lead. (c) Neither -> write the reason on the alert and silence it.
+summary = has_dek drifted: p = 0.0e+00 (threshold 1e-4), model v2
+Source ( http://prometheus-75b4d58dfd-q5s5d:9090/graph?g0.expr=newsflow_drift_pvalue%7Bcolumn%3D%22has_dek%22%7D+%3C+0.0001+and+on+%28model_version%29+newsflow_drift_window_rows+%3E%3D+100&g0.tab=1 )
+Sent by Alertmanager ( http://alertmanager-67486c866d-lqvqg:9093 )
+
+1 alert for alertname=NewsflowDekDrift model_version=2
+
+View in Alertmanager ( http://alertmanager-67486c866d-lqvqg:9093/#/alerts?receiver=ml-on-duty-email ) *[1] Firing* *Labels*
+alertname = NewsflowDekDrift
+action = retrain
+column = has_dek
+job = newsflow_drift
+kind = input
+method = z
+model_version = 2
+severity = ticket
+team = ml-on-duty
+*Annotations*
+description = The share of articles arriving with a dek no longer matches the reference window (the champion's 2017 data). The dek is half of what the model reads; the last time the CMS dropped it (2014-05 to 2015-06) nobody noticed for 14 months. A retrain candidate has been started automatically; it will NOT be promoted without the editorial lead's approval (design 5.5).
+runbook = Triage within 1 business day (design 5.5). Open the Grafana board (newsflow / drift), check newsflow_drift_has_dek_share. (a) Upstream break: the CMS stopped sending deks -> fix the feed, do not retrain. (b) Real change in how articles are written -> compare the @candidate version's per-class recall with the champion's and take it to the editorial lead. (c) Neither -> write the reason on the alert and silence it.
+summary = has_dek drifted: p = 0.0e+00 (threshold 1e-4), model v2
+Source ( http://prometheus-75b4d58dfd-q5s5d:9090/graph?g0.expr=newsflow_drift_pvalue%7Bcolumn%3D%22has_dek%22%7D+%3C+0.0001+and+on+%28model_version%29+newsflow_drift_window_rows+%3E%3D+100&g0.tab=1 )
+
+Sent by Alertmanager ( http://alertmanager-67486c866d-lqvqg:9093 )
+== The Job the alert started (no human ran it)
+name retrain-65d74144ff
+created 2026-11-30T13:55:22Z
+completed 2026-11-30T13:55:47Z
+annotations {"newsflow/alertname":"NewsflowDekDrift","newsflow/fingerprint":"d0eda30fe49c8f19","newsflow/startsAt":"2026-11-30T13:55:11.546Z","newsflow/summary":"has_dek drifted: p = 0.0e+00 (threshold 1e-4), model v2"}
+alert NewsflowDekDrift → job retrain-65d74144ff: 201 created
+
+== Its output
+training on 28844 rows, calibrating on 3205, comparing on 540
+/opt/venv/lib/python3.12/site-packages/sklearn/linear_model/_stochastic_gradient.py:726: ConvergenceWarning: Maximum number of iteration reached before convergence. Consider increasing max_iter to improve the fit.
+  warnings.warn(
+/opt/venv/lib/python3.12/site-packages/sklearn/linear_model/_logistic.py:473: ConvergenceWarning: lbfgs failed to converge after 1000 iteration(s) (status=1):
+STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT
+
+Increase the number of iterations to improve the convergence (max_iter=1000).
+--
+  "registered": "newsflow-category-router v5 @candidate",
+  "champion_untouched": "v2",
+  "macro_f1_candidate_on_window": 0.42319627354748457,
+  "macro_f1_champion_on_window": 0.428562446747913
+}

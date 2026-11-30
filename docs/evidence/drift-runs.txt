@@ -1,0 +1,3 @@
+15:45:10 job.batch/drift-29934105: window 10 min: 302 rows, labelled 300, share drifted 0.86 | text_len_words=8.98e-08 author_seen_count=1.38e-17 confidence=1.05e-04 has_dek=4.37e-01 publish_dow=5.40e-03 publish_month=1.28e-14 predicted_category=2.21e-02
+15:50:10 job.batch/drift-29934110: window 10 min: 602 rows, labelled 600, share drifted 0.86 | text_len_words=1.00e-10 author_seen_count=1.65e-33 confidence=9.63e-07 has_dek=2.72e-01 publish_dow=9.05e-03 publish_month=2.26e-32 predicted_category=2.82e-06
+15:55:10 job.batch/drift-29934115: window 10 min: 600 rows, labelled 600, share drifted 1.00 | text_len_words=8.40e-09 author_seen_count=6.38e-39 confidence=1.59e-08 has_dek=0.00e+00 publish_dow=2.98e-02 publish_month=9.73e-37 predicted_category=8.77e-08

@@ -1,0 +1,16 @@
+{"path": "/predict", "concurrency": 1, "requests": 400, "errors": 0, "p50_ms": 33.5, "p95_ms": 55.2, "p99_ms": 60.7, "mean_ms": 36.9, "throughput_rps": 27.0}
+{"path": "/predict", "concurrency": 4, "requests": 400, "errors": 0, "p50_ms": 86.9, "p95_ms": 126.1, "p99_ms": 158.2, "mean_ms": 88.8, "throughput_rps": 44.9}
+{"path": "/predict", "concurrency": 8, "requests": 400, "errors": 0, "p50_ms": 174.7, "p95_ms": 252.2, "p99_ms": 285.0, "mean_ms": 177.7, "throughput_rps": 44.9}
+{"path": "/retrieve", "concurrency": 1, "requests": 30, "errors": 0, "p50_ms": 78.5, "p95_ms": 119.6, "p99_ms": 189.2, "mean_ms": 84.3, "throughput_rps": 11.8}
+{"path": "/ask", "concurrency": 1, "requests": 30, "errors": 0, "p50_ms": 1182.7, "p95_ms": 1601.1, "p99_ms": 2788.3, "mean_ms": 1254.6, "throughput_rps": 0.8}
+
+NAME                               CPU(cores)   MEMORY(bytes)
+alertmanager-67486c866d-lqvqg      2m           42Mi
+grafana-5bb896f7db-jnx7c           3m           180Mi
+llm-service-5b597695bf-c9n6w       2244m        308Mi
+mailpit-5bd7f8d955-pr8fn           2m           50Mi
+ml-service-5468f8cc55-pgrdh        841m         374Mi
+mlflow-7874d99bdb-xn8zx            13m          480Mi
+prometheus-75b4d58dfd-q5s5d        2m           80Mi
+pushgateway-74fbb86fc6-nw9zq       1m           34Mi
+retrain-trigger-7db67cd578-7ssgq   3m           41Mi

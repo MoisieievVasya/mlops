@@ -1,0 +1,27 @@
+== promote the alert's @candidate v5
+--- before
+  /predict answered by newsflow-category-router v2 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38
+--- registry: move the alias
+newsflow-category-router@champion: v2 -> v5  (@previous = v2)
+--- restart the Deployment (no build, no manifest change)
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+deployment "ml-service" successfully rolled out
+--- after
+  /predict answered by newsflow-category-router v5 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38
+
+== roll back to v2 (the candidate is not better; design 5.5)
+--- before
+  /predict answered by newsflow-category-router v5 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38
+--- registry: move the alias
+newsflow-category-router@champion: v5 -> v2  (@previous = v5)
+--- restart the Deployment (no build, no manifest change)
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "ml-service" rollout to finish: 1 old replicas are pending termination...
+deployment "ml-service" successfully rolled out
+--- after
+  /predict answered by newsflow-category-router v2 @champion | image dc9be0ef887d
+  image id docker://sha256:80eee9822548b93000cb96238e16ecea349dc5ab22637ded847566834384ae38

@@ -1,0 +1,17 @@
+image tag dc9be0ef887d, started 2026-11-30T15:42:18+02:00
+--- 15:42:18 baseline 1
+shift=none seed=46139
+  sent 300  ok 300  errors 0  labelled 300
+  has_dek share 1.000  abstain 0.323  accuracy 0.697
+  model v2  client latency p50 25 ms  p95 36 ms
+--- 15:45:10 baseline 2
+shift=none seed=46310
+  sent 300  ok 300  errors 0  labelled 300
+  has_dek share 1.000  abstain 0.300  accuracy 0.687
+  model v2  client latency p50 26 ms  p95 46 ms
+--- 15:50:10 injected shift
+shift=dek_outage fraction=0.4 seed=46610
+  sent 300  ok 300  errors 0  labelled 300
+  has_dek share 0.600  abstain 0.297  accuracy 0.687
+  model v2  client latency p50 32 ms  p95 51 ms
+done 2026-11-30T15:58:25+02:00

@@ -1,0 +1,29 @@
+NAME                                   READY   STATUS      RESTARTS      AGE
+pod/alertmanager-67486c866d-lqvqg      1/1     Running     1 (18m ago)   19h
+pod/drift-29934105-fc4p5               0/1     Completed   0             13m
+pod/drift-29934110-hl5qz               0/1     Completed   0             8m25s
+pod/drift-29934115-z5sff               0/1     Completed   0             3m25s
+pod/grafana-5bb896f7db-jnx7c           1/1     Running     1 (18m ago)   19h
+pod/llm-service-5b597695bf-c9n6w       1/1     Running     0             16m
+pod/mailpit-5bd7f8d955-pr8fn           1/1     Running     1 (18m ago)   19h
+pod/ml-service-5468f8cc55-pgrdh        1/1     Running     0             2m17s
+pod/mlflow-7874d99bdb-xn8zx            1/1     Running     0             16m
+pod/prometheus-75b4d58dfd-q5s5d        1/1     Running     1 (18m ago)   19h
+pod/pushgateway-74fbb86fc6-nw9zq       1/1     Running     1 (18m ago)   19h
+pod/retrain-65d74144ff-nlrnm           0/1     Completed   0             3m3s
+pod/retrain-a024bf65dc-895gj           0/1     Completed   0             19h
+pod/retrain-trigger-7db67cd578-7ssgq   1/1     Running     0             16m
+
+NAME                      TYPE           CLUSTER-IP       EXTERNAL-IP              PORT(S)             AGE
+service/alertmanager      ClusterIP      10.110.26.35     <none>                   9093/TCP            19h
+service/grafana           ClusterIP      10.103.237.14    <none>                   3000/TCP            19h
+service/llm-server        ExternalName   <none>           host.docker.internal     <none>              19h
+service/llm-service       ClusterIP      10.105.60.202    <none>                   80/TCP              19h
+service/mailpit           ClusterIP      10.99.231.180    <none>                   1025/TCP,8025/TCP   19h
+service/ml-service        ClusterIP      10.110.96.2      <none>                   80/TCP              19h
+service/mlflow            ClusterIP      10.97.46.9       <none>                   5000/TCP            19h
+service/objectstore       ExternalName   <none>           host.minikube.internal   <none>              19h
+service/prometheus        ClusterIP      10.100.206.19    <none>                   9090/TCP            19h
+service/pushgateway       ClusterIP      10.100.247.253   <none>                   9091/TCP            19h
+service/retrain-trigger   ClusterIP      10.103.108.158   <none>                   80/TCP              19h
+service/warehouse         ExternalName   <none>           host.minikube.internal   <none>              19h

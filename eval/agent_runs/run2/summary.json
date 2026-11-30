@@ -1,0 +1,18 @@
+{
+  "label": "run2",
+  "tasks": 16,
+  "passed": 15,
+  "pass_rate": 0.9375,
+  "mean_steps": 2.3125,
+  "mean_tokens_in": 3312.6875,
+  "mean_tokens_out": 152.625,
+  "mean_cost_usd": 0.00137536875,
+  "total_cost_usd": 0.0220059,
+  "mean_wall_s": 1.808875,
+  "temperature": 0.3,
+  "step_budget": 6,
+  "model": "qwen2.5-3b-instruct-awq",
+  "config_sha256": "55f3e55e188c00dea7a6a1638f26d580b987efa06c98aec2efb82f6093bc33ae",
+  "prompt_sha256": "2c8e0095c30d97df9b749f62f433d4aca0c7a71f9998495ffa8bc782a1af2118",
+  "tasks_sha256": "66d60da435784eec050ce76bcfbe28989c72f4bed7fdf5142264a1b0dd53c895"
+}

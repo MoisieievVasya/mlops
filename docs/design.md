@@ -920,6 +920,9 @@ does not resolve from the laptop, and `load_model` hangs in retries rather than 
 | Metrics store and dashboards | Prometheus + Grafana | [Cloud Monitoring](https://cloud.google.com/monitoring/docs) |
 | Vector store (Lab 3) | `pgvector 0.8.7` in the same PostgreSQL | [Vertex AI Vector Search](https://cloud.google.com/vertex-ai/docs/vector-search/overview) |
 | LLM inference (Lab 3) | vLLM `0.30.0` on an NVIDIA GPU, `Qwen/Qwen2.5-3B-Instruct-AWQ` *(Lab 1 said the CPU image; the reference laptop turned out to have an 8 GB GPU, see 7.1 A7)* | [Vertex AI generative AI](https://cloud.google.com/vertex-ai/generative-ai/docs) |
+| Alert channel (Lab 4) | Alertmanager `0.28.0` → SMTP (Mailpit `1.21.8` locally) | [Cloud Monitoring notification channels](https://cloud.google.com/monitoring/support/notification-options) (email, Pub/Sub → ticketing) |
+| Alert-triggered retrain (Lab 4) | webhook → Kubernetes Job in the same cluster | Pub/Sub → [Vertex AI Pipelines](https://cloud.google.com/vertex-ai/docs/pipelines/introduction) run |
+| Agent runtime (Lab 5) | a Python loop on the laptop, vLLM tool calling | [Vertex AI Agent Engine](https://cloud.google.com/vertex-ai/generative-ai/docs/agent-engine/overview) |
 
 **Two deliberate divergences.** Both rows are named above, priced in 6.7, and then *not* used —
 which is a different thing from not knowing about them.
@@ -980,6 +983,18 @@ few tens of milliseconds of that; the rest is the 3B model's prefill of ~1,400 t
 `max_tokens` caps the output. Under Lab 4's load several editors' requests share one GPU; vLLM
 batches them, so throughput rises and p95 grows with queue depth — that, not the model, is what the
 Lab 4 dashboard has to watch.
+
+**Measured in Lab 4 — the budget against the deployed service.** From a pod inside the cluster,
+through the Service, one replica with one uvicorn worker (7.3 has the table): `/predict` **p50 33.5 ms,
+p95 55 ms** one request at a time — the whole 300 ms budget minus the 200 ms of transformer headroom
+is 100 ms, and the baseline uses half of it, Feast lookup excluded (the request carries the prior).
+The replica saturates at **≈ 45 req/s** (4 and 8 concurrent callers give the same throughput; p95
+grows to 126 and 252 ms as requests queue), against the 50 req/s assumed: close enough that the
+two-replica sizing of the throughput paragraph stands, and a reason to add replicas rather than
+workers when the burst grows, since the work is CPU-bound in one process. The LLM path, measured the
+same way: `/retrieve` p50 79 ms, `/ask` (retrieval + vLLM) **p50 1.18 s, p95 1.60 s** — inside its
+5 s budget and within 15% of the Lab 3 numbers measured outside the cluster, so the HTTP hop from a
+pod to the host GPU costs little.
 
 **Local inference or an API — what each costs (Lab 3).** We self-host: **Qwen2.5-3B-Instruct, AWQ
 4-bit (1.95 GiB of weights), on vLLM 0.30.0, on an 8 GB RTX 5070 Laptop GPU, 6.1 GiB peak GPU
@@ -1231,6 +1246,18 @@ the marginal cost of running the assist on a machine that exists anyway. Either 
 a rounding error against the $100 M13 ceiling, so the sensitivity point above stands with a smaller
 number: at 10× volume the API line would be ~$160/month, and the local GPU would need batching
 rather than money.
+
+**Measured in Labs 4–5 — serving and the agent.** *Which LLM:* the Lab 3 vLLM server on the
+laptop's GPU, called over HTTP from the cluster — not an API. Its cost is the GPU's electricity:
+~49 W while generating, **≈ $0.005 per hour of generation** at $0.104/kWh, **≈ $0.0000016 per
+`/ask`** (15 mWh, Lab 3's measurement); the same tokens at the Flash-class list price would be
+**$0.00065 per `/ask`**. The cluster itself is the laptop: on GKE the measured footprint — 1.6 GiB of
+memory across all nine pods, with the ML service at 374 MiB and ~0.8 CPU at saturation — fits the
+two `e2-standard-2` nodes of the table above with room for a second replica, so the Kubernetes line
+does not move. The agent, priced the same way: **$0.0013–0.0014 per task** at the shadow API price
+(3,300–3,400 tokens in, ~150 out, 2.3–2.4 LLM calls), ≈ $0.0000035 of local electricity; a desk asking
+it 500 questions a day would spend **≈ $20/month** at the API price, under the $100 M13 ceiling but
+not a rounding error — which is why it is a tool an editor asks, not a step on every article.
 
 ### 6.8 Integration points
 
@@ -1581,10 +1608,32 @@ in 5.1 (the job), 5.3 (the components) and 5.4 (the evaluation set and the metri
 
 ### 7.3 Performance benchmarks
 
-*Placeholder — filled in Lab 4.* Will carry: measured p50/p95/p99 latency per stage against the
-budget in 6.3; sustained throughput per replica against the 50 req/s assumption; batch re-score wall
-time against the 15-minute budget; cold-start and rollback times; and resource usage on the 4 GB
-Minikube profile.
+Measured in Lab 4 on the deployed system: Minikube 1.33.1 (4 GB, 4 CPUs, docker driver on Docker
+Desktop), one replica per service, from a pod inside the cluster through the Service, 400 held-out
+articles per level (`make bench`, raw output in `docs/evidence/bench.txt`).
+
+| Endpoint | Concurrent callers | p50 | p95 | p99 | Throughput | Errors | Budget (6.3) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `/predict` | 1 | 33.5 ms | 55.2 ms | 60.7 ms | 27.0 req/s | 0 | p95 ≤ 300 ms ✅ |
+| `/predict` | 4 | 86.9 ms | 126.1 ms | 158.2 ms | 44.9 req/s | 0 | ✅ |
+| `/predict` | 8 | 174.7 ms | 252.2 ms | 285.0 ms | 44.9 req/s | 0 | ✅, 48 ms to spare |
+| `/retrieve` | 1 | 78.5 ms | 119.6 ms | 189.2 ms | 11.8 req/s | 0 | — |
+| `/ask` | 1 | 1,183 ms | 1,601 ms | 2,788 ms | 0.8 req/s | 0 | p95 ≤ 5 s ✅ |
+
+| Other number | Measured | Against |
+| --- | --- | --- |
+| Throughput per replica | ≈ 45 req/s (saturates at 4 callers) | 50 req/s assumed |
+| Batch re-score of 7 days (14,000 articles) | ≈ 5.2 min at 45 req/s — *derived from throughput, not run* | 15 min |
+| `/predict` latency seen by the replay client through `kubectl port-forward` | p50 25–33 ms, p95 31–51 ms | — |
+| One command, clean clone, cluster deleted | 246 s (images 164 s) | — |
+| Alert latency: drift push → firing → email | 1 s → 11 s (`group_wait` 10 s) | 5–10 min window |
+| Alert → retrain Job completed | 36 s (Job start 11 s after firing, fit 25 s) | — |
+| Agent, per task | 1.6–1.9 s, 2.3–2.4 LLM calls, $0.0013–0.0014 (shadow) | budget 6 calls |
+
+Memory under load (`kubectl top`): `mlflow` 480 MiB, `ml-service` 374 MiB, `llm-service` 308 MiB,
+Grafana 180 MiB, Prometheus 80 MiB, the other four < 60 MiB each — **≈ 1.6 GiB of the 4 GiB node**.
+CPU at saturation: `ml-service` 0.84 cores (one worker, TF-IDF + linear model), `llm-service` 2.2 cores
+while embedding queries for `/ask` and `/retrieve`.
 
 ### 7.4 Milestones
 
@@ -1593,5 +1642,5 @@ Minikube profile.
 | **Lab 1** *(done)* | The design above, the three diagrams, and a repository that a reviewer can clone, set up and lint in two commands. |
 | **Lab 2** *(done)* | Makes layers 1–5 real: the Airflow `ingest_month` DAG, the DVC version point, the quality gate that one bad batch is shown to fail, the Feast point-in-time features, the TF-IDF baseline tracked in MLflow with data version and commit, and a registered model with lineage — then writes the real numbers into 7.2. |
 | **Lab 3** *(done)* | Adds the tier-3 LLM assist on the abstained slice: pgvector retrieval over 2,550 archive precedents plus the 17-page authored taxonomy guide, Qwen2.5-3B-Instruct (AWQ 4-bit) on vLLM 0.30.0, three versioned prompts whose hash appears on every run, a 102-question evaluation set with retrieval, answer and judge metrics, a chunk-size sweep, and per-run tokens, latency and measured GPU energy against the M13 ceiling. |
-| **Lab 4** | Makes layers 6–7 real: both services containerised and deployed on Minikube with the health contracts of 6.4, Evidently reports on a schedule, the Grafana dashboard, an injected shift that crosses an M5/M8 threshold and reaches a human — and one command that brings the whole system up from a clean clone. Replaces Diagram 3 and fills 7.3. |
-| **Lab 5** | Adds an agent over the system's own artifacts — able to read the registry, the serving log and the drift reports and answer "why did this article get this category and should the model be retrained" — with persisted traces and a ten-task evaluation run twice. |
+| **Lab 4** *(done)* | Makes layers 6–7 real: both services containerised and deployed on Minikube with the health contracts of 6.4, Evidently reports on a schedule, the Grafana dashboard, an injected shift that crosses an M5/M8 threshold and reaches a human — and one command that brings the whole system up from a clean clone. Replaces Diagram 3 and fills 7.3. |
+| **Lab 5** *(done)* | Adds the editors' desk agent over the system's own services — the Lab 3 retriever and the Lab 4 prediction endpoint as tools, a draft-only third tool, an allowlist enforced in code, a six-step budget, a JSONL trace per run with tokens and shadow cost — and a 16-task evaluation run three times (README §8). The broader agent of the Lab 1 plan, reading the registry and the drift reports, is deferred: read-only tools over them are the next step, and the allowlist is where they would be added. |

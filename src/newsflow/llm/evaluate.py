@@ -100,8 +100,8 @@ def answer_metrics(rows: list[dict[str, Any]]) -> dict[str, float]:
         "macro_f1_evalset": macro_f1(truth, predicted),
         "agreement_evalset": float(np.mean(right)),
         "invalid_label_rate": float(np.mean([r["prediction"] is None for r in rows])),
-        # Of the articles the champion got wrong, how many the assist gets right — and
-        # the reverse. The second number is the cost of letting the assist overrule it.
+        # Share of ALL evaluation rows where the assist is right and the champion wrong
+        # (rescued) — and the reverse (broken), the cost of letting the assist overrule it.
         "rescued_rate": float(
             np.mean([a and not c for a, c in zip(right, champion_right, strict=True)])
         ),

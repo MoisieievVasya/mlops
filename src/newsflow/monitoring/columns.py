@@ -34,7 +34,7 @@ METHOD = {
 }
 
 #: Evidently's own per-column decision (drifted / not) uses p < 0.05. The *alert* has its
-#: own, stricter threshold in k8s/monitoring/prometheus-rules.yaml; see the README.
+#: own, stricter threshold in k8s/monitoring/alert-rules.yml; see the README.
 COLUMN_P_THRESHOLD = 0.05
 
 #: The reference is the champion's validation year: the data its numbers were measured

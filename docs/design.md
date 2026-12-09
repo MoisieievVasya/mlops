@@ -1573,8 +1573,8 @@ in 5.1 (the job), 5.3 (the components) and 5.4 (the evaluation set and the metri
 
 - **The LLM beats the Lab 2 model on the slice it is meant for.** On the 102 articles the champion
   abstains on, the champion's own top-1 scores 0.2926 macro-F1 (27.5% agreement). The LLM with
-  retrieval at the configured chunk size scores **0.4079 (46.1%)**: it rescues 28.4% of the
-  articles the champion gets wrong and breaks 9.8% it gets right. Zero-shot already reaches 0.3817,
+  retrieval at the configured chunk size scores **0.4079 (46.1%)**: on 28.4% of the 102
+  articles it is right where the champion was wrong, on 9.8% wrong where the champion was right. Zero-shot already reaches 0.3817,
   so most of the gain is the LLM reading the headline, not the index.
 - **The plain vote of the retrieved precedents beats every LLM row — 0.4730, 50.0%.** The
   retrieval is doing more than the 3B model does with it: the prompt tells the model to treat

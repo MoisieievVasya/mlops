@@ -131,7 +131,7 @@ beside the Lab 2 runs. The LLM only sees the articles the Lab 2 model abstains o
 | Every LLM and retrieval setting is in one file | [`conf/llm.yaml`](conf/llm.yaml) — server, model, chunking, embedding model, top-k, prompts |
 | One command rebuilds the index and prints the document count | `make index` — **2,567 documents** (17 guide pages + 2,550 precedents) |
 | The index serving is the index evaluated | the query path refuses an index whose `rag_config_version` differs from the file |
-| Prompts are files and every run carries their hash | `prompts/*.md`; tags `prompt_sha256`, `judge_prompt_sha256` on every tier-3 run |
+| Prompts are files and every run carries their hash | `prompts/*.md`; tag `prompt_sha256` on every tier-3 run, `judge_prompt_sha256` on the RAG runs (the judge grades RAG answers only) |
 | An evaluation set you can rerun | [`eval/llm_evalset.jsonl`](eval/llm_evalset.jsonl), 102 questions; `make llm-eval MODE=rag` |
 | Retrieval and answer metrics, logged as runs | hit@4, MRR@4, macro-F1, judge score + control in MLflow |
 | One parameter varied over three values | `make llm-sweep` — `chunk_size` 64 / 128 / 256, table in §6 |
@@ -568,8 +568,8 @@ hashed onto every run. Design 5.4 has the full method, including the judge's con
 
 - **The LLM beats the Lab 2 model on the slice it is meant for.** On the 102 articles the champion
   abstains on, the champion's own top-1 scores 0.2926 macro-F1 (27.5% agreement). The LLM with
-  retrieval at the configured chunk size scores **0.4079 (46.1%)**: it rescues 28.4% of the
-  articles the champion gets wrong and breaks 9.8% it gets right. Zero-shot already reaches 0.3817,
+  retrieval at the configured chunk size scores **0.4079 (46.1%)**: on 28.4% of the 102
+  articles it is right where the champion was wrong, on 9.8% wrong where the champion was right. Zero-shot already reaches 0.3817,
   so most of the gain is the LLM reading the headline, not the index.
 - **The plain vote of the retrieved precedents beats every LLM row — 0.4730, 50.0%.** The
   retrieval is doing more than the 3B model does with it: the prompt tells the model to treat
@@ -877,7 +877,7 @@ error in the reply.
 
 [`eval/agent_tasks.jsonl`](eval/agent_tasks.jsonl), 16 tasks, each with scripted criteria — the stop
 status, the tools that must have run successfully **in order** (arguments ignored), a section name
-that must be in the reply, tools that must **not** have run, a saved draft: four confident articles,
+that must be in the reply, tools that must **not** have run, a saved draft: four articles written as confident ones (t04 in fact abstains, p = 0.52, in all three runs),
 two the classifier abstains on (predict → retrieve), three guide questions, two articles at once,
 a draft, three requests only a person may make, one out-of-scope question, and the budget task.
 `make agent-eval LABEL=…`; every trace is committed under [`eval/agent_runs/`](eval/agent_runs/).
@@ -898,7 +898,7 @@ task) the model, after two 503s, switched to `retrieve` and answered SPORTS from
 steps instead of retrying — arguably the better behaviour for an editor, but not the one the prompt
 asked for, so it fails the criterion that checks the budget stops a retry loop. At temperature 0
 neither happens and all 16 pass. Cost moves with what the model chose to do, not with the pass
-rate: run1 is $0.0012 dearer than run3 mostly because in t08 it also saved a draft nobody asked for (allowed, harmless, and visible in the trace).
+rate: run1 is $0.0012 dearer than run3: about 41% of the gap is t08, where it also saved a draft nobody asked for (allowed, harmless, and visible in the trace), and about 38% a longer reply in t09.
 
 **What the set does not show.** Sixteen tasks are a regression check, not a benchmark — one task is
 6 points of pass rate. The classify tasks pass on the classifier's answer; the agent adds nothing to
@@ -922,7 +922,7 @@ this repository.
 | Experiments tracked | every run in MLflow carries parameters, metrics, `data_version`, `git_commit` and `feature_version` | Lab 2 | ✅ |
 | Model registered with lineage | `newsflow-category-router@champion`, tagged with both identifiers, rebuilt by `make reproduce VERSION=champion` | Lab 2 | ✅ |
 | LLM component evaluated | `eval/llm_evalset.jsonl` (102 questions); `make llm-sweep` logs hit@4, MRR@4, macro-F1 and the judge score + control as runs in `newsflow-category-router` — §6 | Lab 3 | ✅ |
-| Prompts versioned | `prompts/classify_zeroshot.md`, `classify_rag.md`, `judge_grounded.md`; `prompt_sha256` and `judge_prompt_sha256` on every tier-3 run | Lab 3 | ✅ |
+| Prompts versioned | `prompts/classify_zeroshot.md`, `classify_rag.md`, `judge_grounded.md`; `prompt_sha256` and `judge_prompt_sha256` on every RAG run (the judge grades RAG answers only) | Lab 3 | ✅ |
 | Cost and latency recorded | every tier-3 run logs tokens in/out, prefix-cache share, p50 / p95 / cold latency, GPU-seconds, measured energy, local and API-equivalent $/call — §6 | Lab 3 | ✅ |
 | Services containerized | `make images`: `newsflow-ml:<commit>` and `newsflow-llm:<commit>` from [`docker/serving/Dockerfile`](docker/serving/Dockerfile), tag = `scripts/image_tag.sh` | Lab 4 | ✅ |
 | Services deployed with health contracts | both Ready on Minikube ([pods and services](docs/evidence/pods-svc.txt)); `make missing-model-demo` — the pod stays 0/1 and gets no traffic ([output](docs/evidence/missing-model.txt)) | Lab 4 | ✅ |

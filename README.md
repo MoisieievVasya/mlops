@@ -151,7 +151,7 @@ a local Kubernetes cluster, watched by a scheduled drift job, and wired to a per
 | Drift reports on a schedule, a reference and a current window | CronJob `drift`, every 5 min — [runs](docs/evidence/drift-runs.txt) |
 | An injected shift crosses a justified threshold and reaches a person | [alert, email, retrain Job](docs/evidence/alert-and-retrain.txt) · [Grafana](docs/screenshots/lab4/grafana.png) · [inbox](docs/screenshots/lab4/mailpit.png) |
 | The alert starts an action without a human (stretch) | one retrain Job per alert episode, registers `@candidate`, never `@champion` |
-| One command from a clean clone | `make system-up` — 246 s measured, §7 |
+| One command from a clean clone | `make system-up` — 246 s with Lab 2 done, 36 min from an empty machine, §7 |
 
 ## What Lab 5 added
 
@@ -638,7 +638,26 @@ The three slowest steps are the image builds (the locked dependency layer, ~1 GB
 three times — they share the core layer, and the `uv` cache mount makes a second build ~6 s), the
 deploy (pulling Prometheus, Grafana, Alertmanager, Pushgateway and Mailpit into a new node) and
 `minikube start`. On a laptop that has never run Lab 2, the bootstrap step adds the Lab 2 backfill
-and training before all of this. Two things it does not do for you: start `make llm-serve` (the LLM
+and training before all of this. Measured from an **empty machine** — a fresh clone, empty Compose
+volumes (`docker compose down -v`), no cluster, raw data fetched from the public mirror because the
+DVC remote is empty — with commit `8e6912f`:
+
+```
+tools         0s
+platform     32s
+bootstrap  1917s   fetch, 129 monthly runs (one at a time), train, index, reference
+cluster      25s
+images       83s
+deploy       97s
+smoke         7s
+total      2161s   (image tag 8e6912fefd79)
+```
+
+All 129 months `success`, 209,481 feature rows (as in the Lab 2 warehouse), `/predict` answered
+POLITICS 0.868. The first empty-machine runs failed and fixed five things that a laptop which had
+done Lab 2 never hits: the DAG is created paused, `NEWSFLOW_DSN` ignored a changed host port, the
+backfill range was off by one month at both ends, months ran in parallel and raced on the same
+`article_id`, and `make backfill` still used the Airflow 2 command. Two things it does not do for you: start `make llm-serve` (the LLM
 service waits, not ready, until the server answers) and run on a machine with another project on
 the same Compose ports — move them in `.env`, as this laptop does (`POSTGRES_HOST_PORT=5434`).
 
@@ -928,7 +947,7 @@ this repository.
 | Services deployed with health contracts | both Ready on Minikube ([pods and services](docs/evidence/pods-svc.txt)); `make missing-model-demo` — the pod stays 0/1 and gets no traffic ([output](docs/evidence/missing-model.txt)) | Lab 4 | ✅ |
 | Monitoring scheduled | CronJob `drift` every 5 min, Evidently, [runs](docs/evidence/drift-runs.txt); [Grafana](docs/screenshots/lab4/grafana.png) with every window as a point | Lab 4 | ✅ |
 | Drift signal reaches a human | `make drift-demo`: `has_dek` p = 0 → `NewsflowDekDrift` → email to `ml-on-duty@` ([evidence](docs/evidence/alert-and-retrain.txt)); the threshold is argued in §7 | Lab 4 | ✅ |
-| One command brings the system up | `make system-up` from a clean clone, 246 s, ends with a `/predict` answer (§7) | Lab 4 | ✅ |
+| One command brings the system up | `make system-up` from a clean clone, 246 s (36 min from an empty machine, backfill and training included), ends with a `/predict` answer (§7) | Lab 4 | ✅ |
 | Agent traced and evaluated | 16 tasks, three runs, every trace committed under `eval/agent_runs/` (§8) | Lab 5 | ✅ |
 
 ---

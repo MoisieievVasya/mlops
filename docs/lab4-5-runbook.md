@@ -11,7 +11,8 @@ make k8s-forward          # 8081 ML · 8082 LLM · 3000 Grafana · 9090 Promethe
 ```
 
 Keep: the last block of `system-up` (pods, services, step timings). Measured on a clean clone with a
-deleted cluster: **246 s** (images 164 s, cluster 29 s, deploy 34 s), tag `73f91ee21e1e`.
+deleted cluster: **246 s** (images 164 s, cluster 29 s, deploy 34 s), tag `73f91ee21e1e`. From an empty
+machine (no volumes, no raw data, no cluster): **36 min**, of which 32 min is the Lab 2 backfill and training.
 
 ## 1. Health contract — the model is missing, the pod never gets traffic
 

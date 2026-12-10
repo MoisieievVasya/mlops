@@ -60,6 +60,9 @@ if [[ -z "$rows" || "$rows" == "0" ]]; then
     docker compose exec -T airflow-scheduler airflow dags details ingest_month >/dev/null 2>&1 && break
     sleep 5
   done
+  # Compose sets DAGS_ARE_PAUSED_AT_CREATION; a paused DAG queues the backfill forever
+  # (found by running this from an empty machine).
+  docker compose exec -T airflow-scheduler airflow dags unpause ingest_month >/dev/null
   docker compose exec -T airflow-scheduler airflow backfill create --dag-id ingest_month \
     --from-date 2012-02-01 --to-date 2022-10-01 --reprocess-behavior completed >/dev/null
   echo -n "backfill running"
@@ -70,6 +73,9 @@ if [[ -z "$rows" || "$rows" == "0" ]]; then
     echo -n "."
     [[ "${total:-0}" -gt 0 && "${pending:-1}" == "0" ]] && break
   done
+  if [[ "${pending:-1}" != "0" ]]; then
+    echo; echo "backfill not finished after 2 h: ${pending} of ${total} runs pending (Airflow UI)"; exit 1
+  fi
   echo " $(q "SELECT count(*) FROM features.article_features") feature rows"
 fi
 if ! $PY - <<'EOF'

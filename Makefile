@@ -95,12 +95,13 @@ FROM  ?= 2021-01
 TO    ?= 2022-09
 
 ingest: ## Run ingest_month for one interval: make ingest MONTH=2022-03
-	$(AIRFLOW) dags backfill --from-date $(MONTH)-01 --to-date $(MONTH)-01 \
-	  --run-backwards=false --reprocess-behaviour=completed ingest_month
+	$(AIRFLOW) backfill create --dag-id ingest_month --from-date $(MONTH)-01 --to-date $(MONTH)-01 \
+	  --reprocess-behavior completed
 
 backfill: ## Replay a range of months: make backfill FROM=2021-01 TO=2022-09
-	$(AIRFLOW) dags backfill --from-date $(FROM)-01 --to-date $(TO)-01 \
-	  --reprocess-behaviour=completed ingest_month
+	$(AIRFLOW) backfill create --dag-id ingest_month --from-date $(FROM)-01 --to-date $(TO)-01 \
+	  --reprocess-behavior completed --max-active-runs 1
+	@echo "queued; months run one at a time, in order (features read earlier months) - watch the Airflow grid"
 
 rerun: ## Run the SAME interval a second time and print both row counts (idempotency)
 	./scripts/prove_idempotency.sh $(MONTH)

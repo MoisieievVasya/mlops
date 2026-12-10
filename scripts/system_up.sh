@@ -64,9 +64,13 @@ if [[ -z "$rows" || "$rows" == "0" ]]; then
   # (found by running this from an empty machine).
   docker compose exec -T airflow-scheduler airflow dags unpause ingest_month >/dev/null
   docker compose exec -T airflow-scheduler airflow backfill create --dag-id ingest_month \
-    --from-date 2012-02-01 --to-date 2022-10-01 --reprocess-behavior completed >/dev/null
+    --from-date 2012-01-01 --to-date 2022-09-01 --reprocess-behavior completed \
+    --max-active-runs 1 >/dev/null
+  # One month at a time, in order: the features of a month read the earlier months, and
+  # two loads in parallel race on the same article_id (both found by a from-scratch run;
+  # the archive spans 2012-01 .. 2022-09).
   echo -n "backfill running"
-  for _ in $(seq 1 720); do
+  for _ in $(seq 1 1440); do
     sleep 10
     pending=$(q "SELECT count(*) FROM dag_run WHERE dag_id='ingest_month' AND state NOT IN ('success','failed')" airflow)
     total=$(q "SELECT count(*) FROM dag_run WHERE dag_id='ingest_month'" airflow)
@@ -74,7 +78,7 @@ if [[ -z "$rows" || "$rows" == "0" ]]; then
     [[ "${total:-0}" -gt 0 && "${pending:-1}" == "0" ]] && break
   done
   if [[ "${pending:-1}" != "0" ]]; then
-    echo; echo "backfill not finished after 2 h: ${pending} of ${total} runs pending (Airflow UI)"; exit 1
+    echo; echo "backfill not finished after 4 h: ${pending} of ${total} runs pending (Airflow UI)"; exit 1
   fi
   echo " $(q "SELECT count(*) FROM features.article_features") feature rows"
 fi
